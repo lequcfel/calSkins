@@ -4,3 +4,21 @@ version = "0.4.1"
 api_version = "1.15"
 capabilities = ["commands", "events", "persistence", "virtual", "world_write", "net_http", "files", "raw_packets"]
 protocol = [779]
+
+[directory]
+summary = "Native skin wardrobe for Calcite servers: a clickable /skins menu, Mojang lookups, URL imports, favourites, history and refresh."
+category = "utility"
+tags = ["skins", "wardrobe", "cosmetics", "skinsrestorer", "players"]
+homepage = "https://github.com/lequcfel/calSkins"
+source = "https://github.com/lequcfel/calSkins"
+issues = "https://github.com/lequcfel/calSkins/issues"
+license = "MIT"
+notes = "Initial public release.\n\n- Native Calcite skin wardrobe for Windows x64 and Linux x64.\n- Default catalog: Steve, Alex, Notch, Feinberg, Tubbo_ and Technoblade.\n- Mojang player lookup, MineSkin URL imports, favourites, history, random skins and textured heads.\n- Protocol-aware /skin refresh and automatic self refresh after skin changes.\n- Styled message defaults built in, so a single calskins.calcite works on a fresh server.\n- Configurable messages, permissions, cooldowns and network settings.\n- Admin access grants with /cs allow and /cs revoke, including full administration with *."
+description_file = "assets/description.md"
+commands = ["/skins", "/skin set <name>", "/skin url <image URL> [slim|classic]", "/skin clear", "/skin refresh [player]", "/skin history", "/skin favourites", "/skull [skin] [recipient]", "/cs allow <player> [*]", "/cs revoke <player>", "/cs status"]
+
+[[directory.compatibility]]
+mc_version = "26.4.1"
+protocol = 779
+calcite_version = "0.1.0"
+players = "no_client_install"
