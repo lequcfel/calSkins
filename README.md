@@ -1,4 +1,9 @@
-# ![calSkins: a native skin wardrobe for Calcite servers. Six pixel heads beside the calSkins wordmark.](assets/banner-light.svg)
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
+    <img src="assets/banner-light.png" width="100%" alt="calSkins: A skin wardrobe for Calcite servers. Steve, Alex, Notch, Feinberg, Tubbo_ and Technoblade stand in a pixel-art mountain landscape.">
+  </picture>
+</h1>
 
 **calSkins is a native skin wardrobe for [Calcite](https://calcitemc.com) servers.** It gives players a clickable `/skins` menu, Mojang lookups, URL imports, favourites, history, textured heads and self-service refresh, without Java, SkinsRestorer or paper-bridge.
 
