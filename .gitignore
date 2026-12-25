@@ -1,0 +1,10 @@
+*.calcite
+*.dll
+*.lib
+*.pdb
+*.so
+package/native/
+.calx/
+plugins/
+world*/
+logs/

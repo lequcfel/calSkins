@@ -1,0 +1,275 @@
+module menu
+
+import calcite.{AbiError, CLICK_ACTION_PICKUP, CLICK_ACTION_QUICK_MOVE, Inventory, Player, REGISTRY_MENU, RegionCtx, STATUS_STALE_HANDLE, VIRTUAL_MENU_PHASE_CLICK, VIRTUAL_MENU_PHASE_CLOSED, VIRTUAL_MENU_PHASE_REJECTED}
+import calcite.attrs.{session}
+import calcite.kit.{Event, to_bytes}
+import model.{Settings, Wardrobe, catalog, check, label, lookup, settings}
+import messages
+import std.nbt.{Tag}
+
+const SIZE: i32 = 54
+const PAGE_SIZE: i32 = 36
+const TAB_CATALOG: i32 = 51
+const TAB_HISTORY: i32 = 52
+const TAB_FAVOURITES: i32 = 53
+const PREVIOUS: i32 = 46
+const REMOVE_NAME: i32 = 47
+const REMOVE_BOTH: i32 = 48
+const CLEAR: i32 = 49
+const NEXT: i32 = 50
+
+/// The key `virtual_menu` notifications carry for the calSkins screen.
+pub const MENU_KEY: i64 = 1
+
+/// The open screen, its selected tab/page and the skin key rendered in each slot.
+/// A click only acts on the key recorded for the slot it was delivered for.
+@session
+pub struct MenuState {
+    pub view: i64 = 0
+    pub tab: i32 = 0
+    pub page: i32 = 0
+    pub tab_offset: i32 = 0
+    pub rendered: List<String> = []
+}
+
+fn stack(ctx: RegionCtx, id: String, name_markup: String, glint: bool) -> List<u8> ! AbiError {
+    var components = LinkedMap<String, Tag>()
+    // An empty custom name suppresses the item's default name (used by separator panes).
+    components.insert("minecraft:custom_name", try messages.component_tag(ctx, name_markup))
+    if glint { components.insert("minecraft:enchantment_glint_override", Tag.Byte(1)) }
+    var root = LinkedMap<String, Tag>()
+    root.insert("id", Tag.String(id.copy()))
+    root.insert("count", Tag.Int(1))
+    root.insert("components", Tag.Compound(components))
+    return to_bytes(Tag.Compound(root))
+}
+
+/// The inventory stack for one skin: a player head carrying the signed texture property.
+pub fn head(ctx: RegionCtx, key: String, value: String, signature: String, name_markup: String) -> List<u8> ! AbiError {
+    let markup = if name_markup.is_empty() { messages.safe(key.copy()) } else { name_markup.copy() }
+    var components = LinkedMap<String, Tag>()
+    components.insert("minecraft:custom_name", try messages.component_tag(ctx, markup))
+    if not value.is_empty() {
+        var texture = LinkedMap<String, Tag>()
+        texture.insert("name", Tag.String("textures"))
+        texture.insert("value", Tag.String(value.copy()))
+        if not signature.is_empty() { texture.insert("signature", Tag.String(signature.copy())) }
+        var profile = LinkedMap<String, Tag>()
+        profile.insert("properties", Tag.List([Tag.Compound(texture)]))
+        components.insert("minecraft:profile", Tag.Compound(profile))
+    }
+    var root = LinkedMap<String, Tag>()
+    root.insert("id", Tag.String("minecraft:player_head"))
+    root.insert("count", Tag.Int(1))
+    root.insert("components", Tag.Compound(components))
+    return to_bytes(Tag.Compound(root))
+}
+
+fn tab_keys(ctx: RegionCtx, p: Player, tab: i32, cfg: Settings) -> List<String> ! AbiError {
+    if tab == 1 {
+        if not (try check(ctx, p, "command.history")) { return [] }
+        return (try Wardrobe.of(ctx, p)).history
+    }
+    if tab == 2 {
+        if not (try check(ctx, p, "command.favourites")) { return [] }
+        return (try Wardrobe.of(ctx, p)).favourites
+    }
+    return try catalog(ctx, cfg.show_cached_players)
+}
+
+fn draw(ctx: RegionCtx, p: Player, inv: Inventory, state: mut MenuState, cfg: Settings) ! AbiError {
+    if state.tab < 0 or state.tab > 2 {
+        state.tab = 0
+        state.page = 0
+    }
+    let entries = try tab_keys(ctx, p, state.tab, cfg)
+    let pages = (entries.len() + usize.wrap(PAGE_SIZE) - 1) / usize.wrap(PAGE_SIZE)
+    var page = state.page
+    if page < 0 or pages == 0 {
+        page = 0
+    } else if usize.wrap(page) >= pages {
+        page = i32.wrap(pages - 1)
+    }
+    state.page = page
+
+    var bound = List<String>()
+    for _ in 0..54 {
+        bound.push(String())
+    }
+    state.rendered = bound
+
+    for slot in 0..SIZE {
+        try ctx.inventory_set(inv, u32.wrap(slot), [])
+    }
+
+    let start = usize.wrap(page) * usize.wrap(PAGE_SIZE)
+    for slot in 0..PAGE_SIZE {
+        let index = start + usize.wrap(slot)
+        if index >= entries.len() { break }
+        let key = entries[index].copy()
+        if let skin = try lookup(ctx, key.copy()) {
+            let shown = if skin.display.is_empty() { label(key.copy()) } else { skin.display.copy() }
+            let name_markup = messages.render(cfg, "menu_head", [messages.pair("skin", shown)])
+            try ctx.inventory_set(inv, u32.wrap(slot), try head(ctx, key.copy(), skin.value.copy(), skin.signature.copy(), name_markup))
+            state.rendered[usize.wrap(slot)] = key
+        }
+    }
+
+    // Separate the skin grid from the bottom controls with a full row of panes.
+    for slot in 36..45 {
+        try ctx.inventory_set(inv, u32.wrap(slot), try stack(ctx, String("minecraft:gray_stained_glass_pane"), String(), false))
+    }
+    // Tabs occupy the bottom-right corner and never overlap the 36 skin slots.
+    state.tab_offset = 0
+    try ctx.inventory_set(inv, u32.wrap(TAB_CATALOG), try stack(ctx, String("minecraft:bookshelf"), messages.render(cfg, "menu_catalog", []), state.tab == 0))
+    try ctx.inventory_set(inv, u32.wrap(TAB_HISTORY), try stack(ctx, String("minecraft:ender_eye"), messages.render(cfg, "menu_history", []), state.tab == 1))
+    try ctx.inventory_set(inv, u32.wrap(TAB_FAVOURITES), try stack(ctx, String("minecraft:enchanting_table"), messages.render(cfg, "menu_favourites", []), state.tab == 2))
+    try ctx.inventory_set(inv, 45, try stack(ctx, String("minecraft:book"), messages.render(cfg, "menu_hint", []), false))
+
+    if page > 0 {
+        try ctx.inventory_set(inv, u32.wrap(PREVIOUS), try stack(ctx, String("minecraft:arrow"), messages.render(cfg, "menu_previous", []), false))
+    } else if state.tab != 0 {
+        try ctx.inventory_set(inv, u32.wrap(PREVIOUS), try stack(ctx, String("minecraft:arrow"), messages.render(cfg, "menu_back", []), false))
+    }
+    try ctx.inventory_set(inv, u32.wrap(REMOVE_NAME), try stack(ctx, String("minecraft:name_tag"), messages.render(cfg, "menu_remove_name", []), false))
+    try ctx.inventory_set(inv, u32.wrap(REMOVE_BOTH), try stack(ctx, String("minecraft:shears"), messages.render(cfg, "menu_remove_both", []), false))
+    try ctx.inventory_set(inv, u32.wrap(CLEAR), try stack(ctx, String("minecraft:barrier"), messages.render(cfg, "menu_clear", []), false))
+    if pages > 0 and usize.wrap(page + 1) < pages {
+        try ctx.inventory_set(inv, u32.wrap(NEXT), try stack(ctx, String("minecraft:arrow"), messages.render(cfg, "menu_next", []), false))
+    }
+}
+
+pub fn open_menu(ctx: RegionCtx, p: Player) ! AbiError {
+    let cfg = try settings(ctx)
+    if not cfg.enable_menu { return }
+    var state = try MenuState.of(ctx, p)
+    state.view = 0
+    state.tab = 0
+    state.page = 0
+    state.rendered = List<String>()
+    let menu = try ctx.id_resolve(REGISTRY_MENU, String("minecraft:generic_9x6"))
+    let title = try messages.component_bytes(ctx, messages.render(cfg, "menu_title", []))
+    let inv = try ctx.inventory_open_virtual(p, menu, title)
+    try draw(ctx, p, inv, mut state, cfg)
+    state.view = try ctx.inventory_track_virtual(inv, MENU_KEY)
+    try state.put(ctx, p)
+}
+
+fn redraw(ctx: RegionCtx, p: Player, state: mut MenuState) ! AbiError {
+    if state.view <= 0 { return }
+    let cfg = try settings(ctx)
+    let inv = match ctx.inventory_edit_virtual(p, state.view) {
+        ok(v) => v,
+        err(e) => {
+            if e.code == STATUS_STALE_HANDLE {
+                state.view = 0
+                state.rendered = List<String>()
+                try state.put(ctx, p)
+                return
+            }
+            fail e
+        },
+    }
+    try draw(ctx, p, inv, mut state, cfg)
+    try state.put(ctx, p)
+}
+
+pub fn refresh(ctx: RegionCtx, p: Player) ! AbiError {
+    var state = try MenuState.of(ctx, p)
+    try redraw(ctx, p, mut state)
+}
+
+/// Handles a `virtual_menu` notification. Navigation and tab changes redraw the
+/// menu itself; a skin action is returned for the caller to apply.
+pub fn click(ctx: RegionCtx, e: Event) -> String ! AbiError {
+    let phase: u32 = e.get<u32>("phase") ?? 99u32
+    let player = e.player("player") else return String()
+    let view: i64 = e.get<i64>("view") ?? 0
+    let key: i64 = e.get<i64>("key") ?? 0
+    if key != MENU_KEY { return String() }
+    var state = try MenuState.of(ctx, player)
+    if view <= 0 or state.view != view { return String() }
+    if phase == VIRTUAL_MENU_PHASE_CLOSED or phase == VIRTUAL_MENU_PHASE_REJECTED {
+        state.view = 0
+        state.rendered = List<String>()
+        try state.put(ctx, player)
+        return String()
+    }
+    if phase != VIRTUAL_MENU_PHASE_CLICK { return String() }
+    if not (try settings(ctx)).enable_menu { return String() }
+    if not (try check(ctx, player, "command")) or not (try check(ctx, player, "command.gui")) { return String() }
+
+    let action: i32 = e.get<i32>("action") ?? -1
+    let button: i32 = e.get<i32>("button") ?? -1
+    let slot: i32 = e.get<i32>("slot") ?? -1
+    let left = action == i32.wrap(CLICK_ACTION_PICKUP) and button == 0
+    let shift = action == i32.wrap(CLICK_ACTION_QUICK_MOVE) and button == 0
+    if not left and not shift { return String() }
+
+    if slot == CLEAR or slot == REMOVE_BOTH or slot == REMOVE_NAME {
+        if not left { return String() }
+        // Close the screen before the refresh so the client accepts the skin update.
+        if state.view > 0 {
+            match ctx.inventory_close_virtual(player, state.view) {
+                ok => {},
+                err(_) => {},
+            }
+        }
+        if slot == CLEAR { return String("clear") }
+        if slot == REMOVE_BOTH { return String("clear_both") }
+        return String("remove_name")
+    }
+    if left and slot == TAB_CATALOG {
+        if state.tab != 0 {
+            state.tab = 0
+            state.page = 0
+            try redraw(ctx, player, mut state)
+        }
+        return String()
+    }
+    if left and slot == TAB_HISTORY {
+        if state.tab != 1 {
+            state.tab = 1
+            state.page = 0
+            try redraw(ctx, player, mut state)
+        }
+        return String()
+    }
+    if left and slot == TAB_FAVOURITES {
+        if state.tab != 2 {
+            state.tab = 2
+            state.page = 0
+            try redraw(ctx, player, mut state)
+        }
+        return String()
+    }
+    if left and slot == PREVIOUS {
+        if state.page > 0 {
+            state.page -= 1
+            try redraw(ctx, player, mut state)
+        } else if state.tab != 0 {
+            state.tab = 0
+            state.page = 0
+            try redraw(ctx, player, mut state)
+        }
+        return String()
+    }
+    if left and slot == NEXT {
+        let cfg = try settings(ctx)
+        let entries = try tab_keys(ctx, player, state.tab, cfg)
+        let pages = (entries.len() + usize.wrap(PAGE_SIZE) - 1) / usize.wrap(PAGE_SIZE)
+        if state.page >= 0 and usize.wrap(state.page + 1) < pages {
+            state.page += 1
+            try redraw(ctx, player, mut state)
+        }
+        return String()
+    }
+
+    if slot < 0 or slot >= PAGE_SIZE { return String() }
+    if state.rendered.len() <= usize.wrap(slot) { return String() }
+    let bound = state.rendered[usize.wrap(slot)].copy()
+    if bound.is_empty() { return String() }
+    if shift { return "toggle {bound}" }
+    if left { return "set {bound}" }
+    return String()
+}

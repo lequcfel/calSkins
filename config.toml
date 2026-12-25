@@ -1,0 +1,167 @@
+enable_menu = true
+enable_skulls = true
+apply_on_join = true
+# Attempt a Mojang lookup on join when the player has no account skin.
+restore_offline_players = true
+default_skin = ""
+network = true
+mineskin_api_key = ""
+mineskin_unlisted = true
+# Exact hostnames; empty allows all. Image URLs are submitted to MineSkin.
+allowed_hosts = []
+disabled_skins = []
+per_skin_permissions = false
+skin_cooldown = 30
+skull_cooldown = 30
+error_cooldown = 5
+cache_minutes = 15
+uuid_cache_seconds = 60
+max_history = 36
+max_favourites = 180
+show_cached_players = true
+refresh_cooldown = 10
+packet_refresh = true
+# All commands require OP level 2 by default. Restart after changing this list.
+# /cs allow Player gives personal access. /cs allow Player calskins.* grants full administration.
+# "*=op" and "calskins.*=op" both set calskins.all for this plugin only.
+# Example: allow everyone to open the menu and select skins:
+# permission_defaults = ["command=everyone", "command.gui=everyone", "command.set=everyone"]
+permission_defaults = []
+
+# Every calSkins message is listed below once. Edit text here; last duplicate wins.
+# Use Calcite markup: <gold>text</gold>, <red>text</red>, <#ff8800>text</#ff8800>, <bold>text</bold>.
+# Wrap placeholders in a color like <blue>%player%</blue>. Placeholder values are inserted as
+# literal text. Keep %actions% in help so players only see commands they can use.
+# describe_skin and key_label_player are composed inside info messages; leave them without tags.
+# The first entry, prefix=[calSkins] , is prepended to command replies.
+messages = [
+    "prefix=<gray>[<bold><white>cal</white><blue>Skins</blue></bold>] </gray><reset>",
+    "applied=Skin set to <blue>%skin%</blue> for <blue>%player%</blue>.",
+    "cleared=Skin cleared for <blue>%player%</blue>.",
+    "denied=<red>You do not have permission.</red>",
+    "help=/skin set <name> | refresh | url <image> [slim|classic] | clear | info | update | undo | history | favourite | favourites | random | edit | search | upload | menu",
+    "menu_title=Skins",
+    "cache_full=Cache full. Ask an admin to purge old entries.",
+    "cooldown=Please wait <blue>%seconds%</blue>s.",
+    "invalid_skin=Invalid skin. Use a name, UUID or image URL.",
+    "invalid_url=Invalid or disallowed image URL.",
+    "skin_unavailable=Skin unavailable.",
+    "network_disabled=Network lookups disabled.",
+    "invalid_account=Invalid account name.",
+    "http_start_failed=Could not start HTTP request. Check net_http and server limits.",
+    "lookup_pending=Looking up <blue>%skin%</blue>...",
+    "lookup_failed=<blue>%error%</blue>",
+    "session_unavailable=Session server unavailable.",
+    "reload_reading=Reading files/config.toml...",
+    "reload_use_file=Use plugins/calskins/files/config.toml for live reload (max 32 KB), or restart to read the main config.toml.",
+    "reload_loaded=Loaded files/config.toml for this session.",
+    "reload_invalid=Invalid config. Previous settings kept.",
+    "refresh_no_dimension=Refresh needs another loaded dimension.",
+    "refresh_teleport_failed=Could not refresh skin view <gray>(</gray><blue>%error%</blue><gray>)</gray>.",
+    "refresh_cancelled=Skin refresh was cancelled.",
+    "refresh_progress=Refreshing skin view...",
+    "refresh_other=Refreshing skin view for <blue>%player%</blue>...",
+    "refresh_done=Skin view refreshed.",
+    "refresh_return_failed=Could not return to your previous location. Ask an operator to teleport you back.",
+    "refresh_close_menu=Close open menus before refreshing.",
+    "refresh_dismount=Dismount before refreshing.",
+    "refresh_dead=Cannot refresh while dead.",
+    "refresh_spectator=Skin refresh is not available in spectator mode.",
+    "refresh_notice=<blue>%message%</blue>",
+    "skull_received=Received <blue>%skin%'s</blue> head.",
+    "skull_inventory_full=Inventory full. Free a slot first.",
+    "skull_queued=Queued head for <blue>%player%</blue>.",
+    "history_changed=History changed. Try again.",
+    "toggle_no_skin=Select a skin first.",
+    "toggle_unknown_skin=Unknown skin.",
+    "toggle_full=Favourite list full.",
+    "favourite_added=Added <blue>%skin%</blue> to favourites.",
+    "favourite_removed=Removed <blue>%skin%</blue> from favourites.",
+    "help_actions=/skin %actions%",
+    "search_results=<blue>%results%</blue> https://namemc.com/minecraft-skins/tag/%query%",
+    "upload_link=https://skinsrestorer.net/upload — use /skin url <image URL> to import.",
+    "player_only=Use this command in game.",
+    "player_only_admin=Run this command in game.",
+    "edit_links=https://minecraft.novaskin.me/?skin=%texture%\nhttps://skinsrestorer.net/skinedit",
+    "skulls_disabled=Skulls are disabled.",
+    "menu_disabled=Menu disabled.",
+    "usage_action=Usage: <blue>/skin %action%</blue> [<blue>name or URL</blue>] [<blue>slim</blue>|<blue>classic</blue>] [<blue>player</blue>]",
+    "expected_url=Expected an <blue>http://</blue> or <blue>https://</blue> skin URL.",
+    "invalid_arguments=Invalid arguments.",
+    "describe_default=default",
+    "describe_skin=%skin% (signed: %signed%) %url%",
+    "key_label_player=player:%name%",
+    "target_online=Specify an online player.",
+    "info_player=<blue>%player%</blue>: <blue>%selected%</blue>; visible: <blue>%visible%</blue>",
+    "no_history=No history yet.",
+    "no_favourites=No favourites yet.",
+    "history_list=history: <blue>%items%</blue>",
+    "favourites_list=favourites: <blue>%items%</blue>",
+    "no_available_skins=No available skins.",
+    "no_previous_skin=No previous skin.",
+    "status_offline=offline",
+    "access_usage=/cs <blue>%action%</blue> [<blue>player</blue>]",
+    "access_allowed=Allowed <blue>%player%</blue> to use personal calSkins commands.",
+    "access_already_allowed=<blue>%player%</blue> already has permission to use personal calSkins commands.",
+    "access_already_full=<blue>%player%</blue> already has full calSkins admin access.",
+    "access_not_granted=<blue>%player%</blue> has no saved calSkins access to revoke.",
+    "access_full=Granted full calSkins administration to <blue>%player%</blue>.",
+    "access_revoked=Revoked saved calSkins access for <blue>%player%</blue>.",
+    "unknown_player=Unknown player.",
+    "setskin_usage=/cs <blue>setskin</blue> [<blue>player</blue>] [<blue>skin</blue>]",
+    """docs=<gold><bold>calSkins permissions</bold></gold>
+<gray>All permission nodes below use the</gray> <blue>calskins.</blue> <gray>prefix.</gray>
+<gold>/skin</gold> <gray>— requires</gray> <blue>calskins.command</blue> <gray>+</gray> <blue>calskins.command.<action></blue>
+<gray>Actions:</gray> <blue>%actions%</blue>
+<gold>/skins</gold> <gray>— requires</gray> <blue>calskins.command</blue> <gray>+</gray> <blue>calskins.command.gui</blue>
+<gold>/skull</gold> <gray>— requires</gray> <blue>calskins.command.skull</blue>
+<gold>/cs refresh [player]</gold> <gray>— same as</gray> <blue>/skin refresh [player]</blue>
+<gold>/cs skin [name]</gold> <gray>— same as</gray> <blue>/skin [name]</blue>
+<gold>/cs and /calskins</gold> <gray>— requires</gray> <blue>calskins.admincommand</blue> <gray>+</gray> <blue>calskins.admincommand.<action></blue>
+<gray>Actions:</gray> <blue>%admin_actions%</blue>
+<gold>Other players</gold> <gray>— add</gray> <blue>calskins.command.<action>.other</blue> <gray>or</gray> <blue>calskins.command.other</blue>
+<gold>Bypasses</gold> <gray>—</gray> <blue>calskins.bypasscooldown</blue>, <blue>calskins.bypassdisabled</blue>
+<gold>Per-skin access</gold> <gray>— optional</gray> <blue>calskins.skin.<name></blue> <gray>when enabled</gray>""",
+    "admin_status=<blue>%presets%</blue> presets, <blue>%custom%</blue> custom, <blue>%cached%</blue> cached | network: <blue>%network%</blue> | MineSkin key configured: <blue>%mineskin_key%</blue>",
+    """admin_dump=<gray>Presets:</gray> <blue>%presets%</blue>
+<gray>Custom:</gray> <blue>%custom%</blue>
+<gray>Cached:</gray> <blue>%cached%</blue>
+<gray>Network:</gray> <blue>%network%</blue>
+<gray>MineSkin key configured:</gray> <blue>%mineskin_key%</blue>
+<gray>Calcite API:</gray> <blue>1.15</blue>
+<gray>Online:</gray> <blue>%online%</blue>
+<gray>Restore on join:</gray> <blue>%restore%</blue>
+<gray>GUI:</gray> <blue>%gui%</blue>
+<gray>Cooldown:</gray> <blue>%cooldown%s</blue>
+<gray>Expiry:</gray> <blue>%expiry%m</blue>""",
+    "purge_usage=/cs <blue>purgeolddata</blue> [<blue>days</blue>]",
+    "purge_negative=Days must be non-negative.",
+    "purge_done=Purged <blue>%count%</blue> cached profiles (<blue>up to 128 per run</blue>).",
+    "admin_info_usage=/cs <blue>%action%</blue> [<blue>player</blue>|<blue>skin</blue>] [<blue>name</blue>]",
+    "player_data_removed=Removed player data for <blue>%name%</blue>.",
+    "wardrobe_unreadable=Could not read the saved wardrobe.",
+    "admin_player_info=<blue>%name%</blue>: <blue>%key%</blue> | history: <blue>%history%</blue> | favourites: <blue>%favourites%</blue> | visible: <blue>%visible%</blue>",
+    "skin_removed=Removed <blue>%skin%</blue>.",
+    "skin_not_removable=Skin not found or built in.",
+    "skin_not_cached=Skin not cached.",
+    "admin_skin_info=<blue>%key%</blue>: <blue>%info%</blue>",
+    "applyskin_usage=/cs <blue>applyskin</blue> [<blue>online player</blue>]",
+    "setcustomname_usage=/cs <blue>setcustomname</blue> [<blue>player</blue>] [<blue>nickname</blue>|<blue>reset</blue>]",
+    "customname_usage=/cs <blue>customname</blue> [<blue>nickname</blue>|<blue>reset</blue>]",
+    "nickname_taken=That name is already in use.",
+    "nickname_reset=Nickname reset.",
+    "nickname_set=Nickname set to <blue>%nickname%</blue>.",
+    "admin_unknown=Unknown command: <blue>%command%</blue>. Use <blue>/cs help</blue> to see available commands.",
+    "admin_help=/cs %actions%",
+    "menu_catalog=Catalog",
+    "menu_history=History",
+    "menu_favourites=Favourites",
+    "menu_hint=Click to wear | Shift-click to toggle favourite",
+    "menu_previous=Previous page",
+    "menu_back=Back",
+    "menu_next=Next page",
+    "menu_remove_name=Remove name",
+    "menu_remove_both=Remove skin & name",
+    "menu_clear=Clear skin",
+    "menu_head=%skin%",
+]

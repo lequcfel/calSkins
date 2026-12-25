@@ -1,0 +1,716 @@
+import calcite.{AbiError, AsyncOp, CALL_KIND_ASYNC, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SAVED, LOG_LEVEL_INFO, Player, RegionCtx, Uuid}
+import calcite.attrs.{on, on_reload, plugin, task}
+import calcite.kit.{CommandInput, Event, Part, TaskOn, Text, arg_spec, arg_text, command_spec, decode_record, encode_record, is_command, reply, suggest, to_bytes, u64_le}
+import std.nbt.{Tag}
+import std.uuid.{Uuid as Account}
+import std.url.{encode_plus}
+import model.{Access, Active, Index, Nickname, Overrides, Settings, Skin, Wardrobe, catalog, display_key, saved_grant, lookup, remove_skin, settings}
+import engine.{CALLBACK, Deliver, Job, RefreshView, allowed, complete, current, key_for, local, permitted, reload, request_refresh, run, send, toggle}
+import menu
+import packets
+import presets
+import provider
+import messages.{render, pair, with_prefix, component_tag, template}
+
+@plugin(id: "calskins", name: "calSkins", version: "0.4.0", api: "1.15")
+pub struct CalSkins {
+    settings: Settings
+    wardrobe: Wardrobe
+    nickname: Nickname
+    access: Access
+    active: Active
+    index: Index
+    overrides: Overrides
+    commands: Commands
+    deliver: Deliver
+    refresh: RefreshView
+    capture: packets.Capture
+    joined: Joined
+    clicked: Clicked
+    process: Process
+    reloaded: Reloaded
+}
+
+fn access_value(text: String) -> u32? {
+    let t = text.to_lower_root()
+    if t == "everyone" or t == "all" or t == "0" { return some(0u32) }
+    if t == "op1" or t == "1" { return some(1u32) }
+    if t == "op" or t == "op2" or t == "2" { return some(2u32) }
+    if t == "op3" or t == "3" { return some(3u32) }
+    if t == "op4" or t == "4" { return some(4u32) }
+    if t == "nobody" or t == "none" or t == "5" { return some(5u32) }
+    return none
+}
+
+fn permission_key(key: String) -> String {
+    var k = key.to_lower_root()
+    if k.starts_with("calskins.") { k = k[9..].copy() }
+    if k == "*" { return "all" }
+    if k == "skull" { return "command.skull" }
+    if k == "other" { return "command.other" }
+    if not k.contains(".") {
+        if actions().contains(k) { return "command.{k}" }
+        if k == "admincommand" or k == "bypasscooldown" or k == "bypassdisabled" { return k }
+    }
+    return k
+}
+
+fn access_for(cfg: Settings, node: String, base: u32) -> u32 {
+    var value = base
+    for entry in cfg.permission_defaults {
+        let parts = entry.split("=")
+        if parts.len() != 2 { continue }
+        if permission_key(parts[0].copy()) != node { continue }
+        if let parsed = access_value(parts[1].copy()) { value = parsed }
+    }
+    return value
+}
+
+pub struct Commands {}
+impl Part for Commands {
+    fn part_load(ctx: GlobalCtx) ! AbiError {
+        let cfg = try Settings.get(ctx)
+        var nodes = List<(String, u32)>()
+        nodes.push(("all", 5))
+        nodes.push(("command", 2))
+        for action in actions() {
+            nodes.push(("command.{action}", 2))
+            nodes.push(("command.{action}.other", 2))
+        }
+        for node in ["command.other", "command.skull", "command.skull.other", "admincommand", "bypasscooldown", "bypassdisabled"] {
+            nodes.push((String(node), 2))
+        }
+        for action in admin_actions() { nodes.push(("admincommand.{action}", 2)) }
+        for (suffix, base) in nodes {
+            try ctx.permission_register("calskins.{suffix}", access_for(cfg, suffix.copy(), base))
+        }
+        let args = arg_spec("args", "greedy_string", LinkedMap<String, Tag>(), true)
+        // Calcite filters the command tree before invoking the plugin. These
+        // roots dispatch to our per-player checks, including saved grants.
+        try ctx.permission_register("calskins.dispatch", 0)
+        try ctx.permission_register("calskins.operator", 2)
+        for root in ["skin", "skins", "skull", "cs", "calskins"] {
+            let perm = "calskins.dispatch"
+            _ = try ctx.command_register(command_spec([String(root)], [args.copy()], 0, String(perm), "global"))
+        }
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        let ctx = GlobalCtx { token }
+        if kind == CALL_KIND_ASYNC and target == u64(CALLBACK) {
+            if let err(e) = complete(ctx, AsyncOp { raw: u64_le(data) }) { return some(e.code) }
+            return some(0)
+        }
+        if not is_command(kind) { return none }
+        let ok(cmd) = CommandInput.read(data) else return none
+        if let err(e) = handle(ctx, cmd) { return some(e.code) }
+        return some(0)
+    }
+}
+
+fn actions() -> List<String> {
+    return ["set", "url", "clear", "update", "refresh", "undo", "random", "favourite", "favourites", "history", "info", "gui", "search", "edit", "upload", "help"]
+}
+
+fn admin_actions() -> List<String> {
+    return ["allow", "revoke", "setskin", "customname", "setcustomname", "status", "reload", "docs", "dump", "info", "drop", "applyskin", "purgeolddata", "help"]
+}
+
+fn admin_allowed(ctx: GlobalCtx, who: u64, action: String) -> bool ! AbiError {
+    if who == 0 { return true }
+    let p = Player { raw: who }
+    if saved_grant(try Access.of(ctx, p), "admincommand.{action}") { return true }
+    if try ctx.permission_check(p, "calskins.all") { return true }
+    return (try ctx.permission_check(p, "calskins.admincommand")) and (try ctx.permission_check(p, "calskins.admincommand.{action}"))
+}
+
+fn choices_for(ctx: GlobalCtx, who: u64, admin: bool) -> List<String> ! AbiError {
+    var out = List<String>()
+    if admin {
+        let p = Player { raw: who }
+        let access = if who == 0 { Access { full: true } } else { try Access.of(ctx, p) }
+        let full = access.full or (try ctx.permission_check(p, "calskins.all"))
+        let base = full or access.enabled or (try ctx.permission_check(p, "calskins.command"))
+        let skin = base and (full or access.enabled or (try ctx.permission_check(p, "calskins.command.set")))
+        let refresh = base and (full or access.enabled or (try ctx.permission_check(p, "calskins.command.refresh")))
+        let root = full or (try ctx.permission_check(p, "calskins.admincommand"))
+        for verb in admin_actions() {
+            if verb == "help" {
+                if skin { out.push("skin") }
+                if refresh { out.push("refresh") }
+            }
+            if full or saved_grant(access, "admincommand.{verb}") or (root and (try ctx.permission_check(p, "calskins.admincommand.{verb}"))) { out.push(verb.copy()) }
+        }
+    } else if try permitted(ctx, who, "command") {
+        for verb in actions() {
+            if try permitted(ctx, who, "command.{verb}") { out.push(verb.copy()) }
+        }
+    }
+    return out
+}
+
+fn arg(words: List<String>, n: usize) -> String {
+    if words.len() <= n { return String() }
+    return words[n].copy()
+}
+
+fn action_list(items: List<String>) -> String {
+    var parts = List<String>()
+    for item in items { parts.push("<blue>{item}</blue>") }
+    return parts.join(" | ")
+}
+
+fn resolve_skin(ctx: GlobalCtx, input: String, variant: String) -> String ! AbiError {
+    let key = try key_for(ctx, input.copy(), variant)
+    if (try lookup(ctx, key.copy())) != none or presets.get(key.copy()) != none { return key }
+    let wanted = input.to_lower_root()
+    for (k, _) in (try Index.of(ctx)).dates {
+        if not (k.starts_with("custom:") or k.starts_with("player:") or k.starts_with("url:")) { continue }
+        let shown = try display_key(ctx, k.copy())
+        if shown.to_lower_root() == wanted or k.to_lower_root() == wanted { return k.copy() }
+    }
+    return key
+}
+
+fn without_key(items: List<String>, key: String) -> List<String> {
+    var out = List<String>()
+    for item in items { if item != key { out.push(item.copy()) } }
+    return out
+}
+
+fn find(ctx: GlobalCtx, name: String) -> Player? {
+    if let id = Account.parse(name) {
+        if let ok(p) = ctx.player_by_uuid(Uuid { most: id.high, least: id.low }) { return some(p) }
+    } else if not name.is_empty() {
+        if let ok(p) = ctx.player_by_name(name) { return some(p) }
+    }
+    return none
+}
+
+fn select_players(ctx: GlobalCtx, selector: String, who: u64) -> List<u64> ! AbiError {
+    var out = List<u64>()
+    if selector.is_empty() {
+        if who != 0 { out.push(who) }
+        return out
+    }
+    for token in selector.split("+") {
+        if token == "-all" or token == "-random" {
+            let online = try ctx.server_players()
+            if online.is_empty() { continue }
+            if token == "-random" {
+                let i = usize.wrap(try ctx.random_u64()) % online.len()
+                if not out.contains(online[i].player) { out.push(online[i].player) }
+            } else {
+                for info in online { if not out.contains(info.player) { out.push(info.player) } }
+            }
+        } else {
+            let p = find(ctx, token.copy()) else return []
+            if not (try ctx.player_online(p)) { return [] }
+            if not out.contains(p.raw) { out.push(p.raw) }
+        }
+    }
+    return out
+}
+
+fn handle(ctx: GlobalCtx, cmd: CommandInput) ! AbiError {
+    let admin = cmd.command == "cs" or cmd.command == "calskins"
+    let who = (cmd.sender.player() ?? Player { raw: 0 }).raw
+    if let (_, partial) = cmd.suggest {
+        let visible = try choices_for(ctx, who, admin)
+        var choices = visible.copy()
+        let lower = partial.to_lower_root()
+        var prefix = String()
+        if lower.contains(" ") {
+            prefix = "{lower.split(" ")[0]} "
+            choices = []
+        }
+        if not admin and visible.contains("set") and (prefix.is_empty() or prefix == "set " or prefix == "select ") {
+            for key in try catalog(ctx, false) { choices.push(try display_key(ctx, key)) }
+        } else if admin and not prefix.is_empty() {
+            let verb = lower.split(" ")[0].copy()
+            let targeted: List<String> = ["allow", "revoke", "setskin", "setcustomname", "applyskin"]
+            if visible.contains(verb) and targeted.contains(verb) {
+                for info in try ctx.server_players() { choices.push(try ctx.player_name(Player { raw: info.player })) }
+            }
+        }
+        var matches = List<String>()
+        for c in choices {
+            if "{prefix}{c}".to_lower_root().starts_with(lower) { matches.push("{prefix}{c}") }
+            if matches.len() >= 60 { break }
+        }
+        try suggest(ctx, matches)
+        return
+    }
+    let ok(raw) = arg_text(cmd, "args") else return
+    var words = List<String>()
+    for word in (raw ?? String()).split(" ") {
+        if not word.is_empty() { words.push(word.copy()) }
+    }
+    let cfg = try settings(ctx)
+    let msg = if admin { try administration(ctx, who, words, cfg, true) } else { try command(ctx, cmd.command, who, words, cfg, true) }
+    if msg.is_empty() { return }
+    let action = arg(words, 0).to_lower_root()
+    let denied = msg == render(cfg, "denied", [])
+    if who != 0 and cmd.command == "skin" and (action == "search" or action == "edit" or (action == "upload" and words.len() == 1)) and not denied {
+        try ctx.command_reply(try link_message(ctx, with_prefix(cfg, msg)), false)
+    } else { try reply(ctx, Text.parse(with_prefix(cfg, if denied { render(cfg, "denied", []) } else { msg.copy() })), denied) }
+}
+
+// Only link the sites used by these commands. Player input and custom names
+// stay literal text, even when they contain formatting characters.
+fn link_message(ctx: GlobalCtx, message: String) -> List<u8> ! AbiError {
+    var root = LinkedMap<String, Tag>()
+    root.insert("text", Tag.String(""))
+    var pending = String()
+    var parts = List<Tag>()
+    for word in message.split_whitespace() {
+        var m = LinkedMap<String, Tag>()
+        if word.starts_with("https://namemc.com/") or word.starts_with("https://minecraft.novaskin.me/") or word.starts_with("https://skinsrestorer.net/") {
+            if not pending.is_empty() { parts.push(try component_tag(ctx, pending)); pending = String() }
+            m.insert("text", Tag.String("{word} "))
+            var click = LinkedMap<String, Tag>()
+            click.insert("action", Tag.String("open_url"))
+            click.insert("url", Tag.String(word.copy()))
+            m.insert("click_event", Tag.Compound(click))
+            m.insert("color", Tag.String("aqua"))
+            m.insert("underlined", Tag.Byte(1))
+        } else { pending = "{pending}{word} "; continue }
+        parts.push(Tag.Compound(m))
+    }
+    if not pending.is_empty() { parts.push(try component_tag(ctx, pending)) }
+    root.insert("extra", Tag.List(parts))
+    return to_bytes(Tag.Compound(root))
+}
+
+// Only called from permission gates before any target or state has been changed.
+fn denied_command(ctx: GlobalCtx, root: String, who: u64, words: List<String>, cfg: Settings, retry: bool) -> String {
+    if retry and who != 0 {
+        let job = Job { action: "retry_command", target: who, key: root.copy(), input: words.join(" ") }
+        if let ok(_) = Process.after(ctx, TaskOn.Global, 1, 0, job.bytes()) { return String() }
+    }
+    return render(cfg, "denied", [])
+}
+
+fn command(ctx: GlobalCtx, root: String, who: u64, words: List<String>, cfg: Settings, retry: bool) -> String ! AbiError {
+    let first = arg(words, 0)
+    var action = first.to_lower_root()
+    var pos: usize = 1
+    if root == "skins" { pos = if action == "menu" or action == "gui" { 1 } else { 0 }; action = "gui" }
+    else if root == "skull" { action = "skull"; pos = 0 }
+    else {
+        action = match action {
+            "select" => String("set"),
+            "reset" => String("clear"),
+            "revert" => String("undo"),
+            "menu" => String("gui"),
+            "favorite" => String("favourite"),
+            "favorites" => String("favourites"),
+            "" => if who != 0 and cfg.enable_menu { String("gui") } else { String("help") },
+            _ => if actions().contains(action) { action.copy() } else { pos = 0; String("set") },
+        }
+    }
+    if not (try permitted(ctx, who, "command.{action}")) { return denied_command(ctx, root, who, words, cfg, retry) }
+    if (root == "skin" or root == "skins") and not (try permitted(ctx, who, "command")) { return denied_command(ctx, root, who, words, cfg, retry) }
+    if action == "help" {
+        let visible = try choices_for(ctx, who, false)
+        if visible.len() == actions().len() { return render(cfg, "help", []) }
+        return template(cfg, "help_actions").replace("%actions%", action_list(visible))
+    }
+    if action == "search" {
+        let q = arg(words, pos).to_lower_root()
+        var found = List<String>()
+        for k in try catalog(ctx, cfg.show_cached_players) {
+            let shown = try display_key(ctx, k.copy())
+            if shown.to_lower_root().contains(q) { found.push(shown) }
+            if found.len() >= 30 { break }
+        }
+        return render(cfg, "search_results", [pair("results", found.join(", ")), pair("query", encode_plus(q))])
+    }
+    if action == "upload" and arg(words, pos).is_empty() { return render(cfg, "upload_link", []) }
+    if action == "edit" {
+        if who == 0 { return render(cfg, "player_only", []) }
+        var skin = try current(ctx, Player { raw: who })
+        if skin.value.is_empty() { skin = (try lookup(ctx, "steve"))! }
+        return render(cfg, "edit_links", [pair("texture", provider.texture_url(skin.value))])
+    }
+    if action == "skull" and not cfg.enable_skulls { return render(cfg, "skulls_disabled", []) }
+    if action == "gui" and not cfg.enable_menu { return render(cfg, "menu_disabled", []) }
+    var input = String()
+    var variant = String()
+    if action == "set" or action == "url" or action == "skull" or action == "upload" {
+        input = arg(words, pos)
+        if input.is_empty() and action != "skull" { return render(cfg, "usage_action", [pair("action", action)]) }
+        if (action == "url" or action == "upload") and not provider.is_url(input) { return render(cfg, "expected_url", []) }
+        pos += 1
+        if provider.is_url(input) {
+            let v = arg(words, pos).to_lower_root()
+            if v == "slim" or v == "classic" { variant = v; pos += 1 }
+        }
+    }
+    let selector = arg(words, pos)
+    if words.len() > pos + 1 {
+        let last = arg(words, pos + 1).to_lower_root()
+        if not provider.is_url(input) or not variant.is_empty() or words.len() != pos + 2 or (last != "slim" and last != "classic") { return render(cfg, "invalid_arguments", []) }
+        variant = last
+    }
+    if not selector.is_empty() and not (try permitted(ctx, who, "command.{action}.other")) and not (try permitted(ctx, who, "command.other")) {
+        return denied_command(ctx, root, who, words, cfg, retry)
+    }
+    let targets = try select_players(ctx, selector, who)
+    if targets.is_empty() { return render(cfg, "target_online", []) }
+    var messages = List<String>()
+    for target in targets {
+        let msg = try player_action(ctx, Job { sender: who, target, action: action.copy(), input: input.copy(), variant: variant.copy() }, cfg)
+        if not msg.is_empty() and messages.len() < 12 { messages.push(msg) }
+    }
+    return messages.join("\n")
+}
+
+fn describe(s: Skin, cfg: Settings) -> String {
+    if s.value.is_empty() { return render(cfg, "describe_default", []) }
+    return render(cfg, "describe_skin", [pair("skin", s.display.copy()), pair("signed", "{not s.signature.is_empty()}"), pair("url", provider.texture_url(s.value))])
+}
+
+fn key_label(ctx: GlobalCtx, key: String, cfg: Settings) -> String ! AbiError {
+    if key.starts_with("player:") { return render(cfg, "key_label_player", [pair("name", try display_key(ctx, key.copy()))]) }
+    return key.copy()
+}
+
+fn player_action(ctx: GlobalCtx, request: Job, cfg: Settings) -> String ! AbiError {
+    var j = request.copy()
+    let p = Player { raw: j.target }
+    let w = try Wardrobe.of(ctx, p)
+    if j.action == "refresh" {
+        if not (try permitted(ctx, j.sender, "command.refresh")) { return render(cfg, "denied", []) }
+        let now = try ctx.server_now_millis()
+        let bypass = try permitted(ctx, j.sender, "bypasscooldown")
+        if not bypass and now < w.refresh_until { return render(cfg, "cooldown", [pair("seconds", "{(w.refresh_until - now + 999) / 1000}")]) }
+        var next = w.copy()
+        if not bypass { next.refresh_until = now + i64(cfg.refresh_cooldown.max(0)) * 1000 }
+        try next.put(ctx, p)
+        try request_refresh(ctx, p.raw, j.sender)
+        if j.sender != j.target { return render(cfg, "refresh_other", [pair("player", try ctx.player_name(p))]) }
+        return render(cfg, "refresh_progress", [])
+    }
+    if j.action == "favourite" { return try toggle(ctx, p, w.current, cfg) }
+    if j.action == "gui" { try local(ctx, j); return String() }
+    if j.action == "info" {
+        let selected = if w.current.is_empty() { render(cfg, "describe_default", []) } else { try display_key(ctx, w.current.copy()) }
+        return render(cfg, "info_player", [pair("player", try ctx.player_name(p)), pair("selected", selected), pair("visible", describe(try current(ctx, p), cfg))])
+    }
+    if j.action == "history" or j.action == "favourites" {
+        var names = List<String>()
+        for key in (if j.action == "history" { w.history.copy() } else { w.favourites.copy() }) {
+            if not key.is_empty() { names.push(try display_key(ctx, key.copy())) }
+        }
+        if names.is_empty() { return render(cfg, "no_{j.action}", []) }
+        return render(cfg, "{j.action}_list", [pair("items", names.join(", "))])
+    }
+    if j.action == "random" {
+        var list = try catalog(ctx, cfg.show_cached_players)
+        // Draw without replacement. Avoid thousands of permission checks when
+        // the cached-player catalog is enabled.
+        while not list.is_empty() {
+            let i = usize.wrap(try ctx.random_u64()) % list.len()
+            let k = list[i].copy()
+            if k != w.current and (try allowed(ctx, j.sender, k, cfg)) { j.key = k; break }
+            list[i] = list[list.len() - 1].copy()
+            _ = list.pop()
+        }
+        if j.key.is_empty() { return render(cfg, "no_available_skins", []) }
+    } else if j.action == "undo" {
+        if w.history.is_empty() { return render(cfg, "no_previous_skin", []) }
+        j.key = w.history[0].copy()
+    } else if j.action == "update" or j.action == "apply" or (j.action == "skull" and j.input.is_empty()) {
+        j.key = w.current.copy()
+        if j.key.is_empty() and j.action != "apply" {
+            j.input = try ctx.player_name(p)
+            j.key = try key_for(ctx, j.input, "")
+        }
+    } else if j.action != "clear" {
+        j.key = try key_for(ctx, j.input, j.variant)
+    }
+    return try run(ctx, j, cfg)
+}
+
+@on("player_join")
+fn joined(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    _ = try Process.after(ctx, TaskOn.Global, 1, 0, (Job { action: "join", sender: p.raw, target: p.raw }).bytes())
+}
+
+@on("virtual_menu")
+fn clicked(ctx: RegionCtx, e: Event) ! AbiError {
+    let p = e.player("player") else return
+    let choice = try menu.click(ctx, e)
+    if choice.is_empty() { return }
+    let parts = choice.split(" ")
+    let key = if parts.len() > 1 { parts[1].copy() } else { String() }
+    let action = parts[0].copy()
+    let delay: u32 = if action == "clear" or action == "clear_both" { 3u32 } else { 1u32 }
+    _ = try Process.after(ctx, TaskOn.Global, delay, 0, (Job { action, key, sender: p.raw, target: p.raw }).bytes())
+}
+
+@task
+fn process(ctx: GlobalCtx, data: List<u8>) ! AbiError {
+    var j = try Job.read(data)
+    let p = Player { raw: j.target }
+    let ok(true) = ctx.player_online(p) else return
+    if j.action == "retry_command" {
+        let cfg = try settings(ctx)
+        var words = List<String>()
+        for word in j.input.split(" ") {
+            if not word.is_empty() { words.push(word.copy()) }
+        }
+        let msg = if j.key == "cs" { try administration(ctx, p.raw, words, cfg, false) } else { try command(ctx, j.key, p.raw, words, cfg, false) }
+        if msg != render(cfg, "denied", []) {
+            try ctx.log(LOG_LEVEL_INFO, "Permission retry passed for /{j.key} handle {p.raw}")
+        }
+        if msg.is_empty() { return }
+        _ = try Deliver.after(ctx, TaskOn.Player(p), 1, 0, (Job { target: p.raw, input: with_prefix(cfg, msg) }).bytes())
+        return
+    }
+    if j.action == "retrack" {
+        // Calcite schedules one observer re-pair for the final texture of the tick.
+        // Read it here, after any concurrent skin command, never from the alias.
+        let visible = try current(ctx, p)
+        let layer = (try Active.of(ctx, p)).layer
+        let alternate = try lookup(ctx, "alex") else return
+        let other = try lookup(ctx, "steve") else return
+        let temporary = if visible.value == alternate.value { other.property() } else { alternate.property() }
+        try ctx.player_set_skin(p, temporary)
+        if layer.is_empty() {
+            try ctx.player_reset_skin(p)
+        } else { try ctx.player_set_skin(p, layer) }
+        return
+    }
+    let cfg = try settings(ctx)
+    if j.action == "join" {
+        for info in try ctx.server_players() {
+            let other = Player { raw: info.player }
+            let nick = try Nickname.of(ctx, other)
+            if not nick.value.is_empty() {
+                if other.raw == p.raw { try publish_name(ctx, p) }
+                else {
+                    try local(ctx, Job { action: "nickname", sender: other.raw, target: p.raw })
+                    _ = try Process.after(ctx, TaskOn.Global, 3, 0, (Job { action: "retrack", target: other.raw }).bytes())
+                }
+            }
+        }
+        if not cfg.apply_on_join or (try Active.of(ctx, p)).change != 0 { return }
+        let w = try Wardrobe.of(ctx, p)
+        if w.cleared { return }
+        j.key = w.current.copy()
+        if j.key.is_empty() {
+            if not (try current(ctx, p)).value.is_empty() { return }
+            if not cfg.default_skin.is_empty() {
+                j.input = cfg.default_skin.copy()
+                j.key = try key_for(ctx, j.input, "")
+            } else if cfg.restore_offline_players {
+                j.input = try ctx.player_name(p)
+                if not provider.valid_name(j.input) { return }
+                j.key = "player:{j.input.to_lower_root()}"
+            } else { return }
+        }
+        _ = try run(ctx, j, cfg)
+        return
+    }
+    if j.action == "remove_name" or j.action == "clear_both" {
+        if not cfg.enable_menu or not (try permitted(ctx, j.sender, "command")) or not (try permitted(ctx, j.sender, "command.gui")) or not (try permitted(ctx, j.sender, "admincommand.customname")) or (j.action == "clear_both" and not (try permitted(ctx, j.sender, "command.clear"))) {
+            try send(ctx, j.sender, render(cfg, "denied", []))
+            return
+        }
+        let nick = try Nickname.of(ctx, p)
+        if not nick.value.is_empty() {
+            try (Nickname { value: String() }).put(ctx, p)
+            try publish_name(ctx, p)
+        }
+        if j.action == "remove_name" {
+            try send(ctx, j.sender, render(cfg, "nickname_reset", []))
+            return
+        }
+        let message = try run(ctx, Job { sender: j.sender, target: j.target, action: "clear" }, cfg)
+        try send(ctx, j.sender, message)
+        try send(ctx, j.sender, render(cfg, "nickname_reset", []))
+        return
+    }
+    let perm = if j.action == "toggle" { String("favourite") } else { j.action.copy() }
+    if not cfg.enable_menu or not (try permitted(ctx, j.sender, "command")) or not (try permitted(ctx, j.sender, "command.gui")) or not (try permitted(ctx, j.sender, "command.{perm}")) {
+        try send(ctx, j.sender, render(cfg, "denied", []))
+        return
+    }
+    if j.action == "toggle" {
+        if not (try allowed(ctx, j.sender, j.key, cfg)) { try send(ctx, j.sender, render(cfg, "denied", [])); return }
+        try send(ctx, j.sender, try toggle(ctx, p, j.key, cfg))
+        try local(ctx, Job { action: "refresh", target: p.raw })
+    } else { try send(ctx, j.sender, try run(ctx, j, cfg)) }
+}
+
+@on_reload
+fn reloaded(ctx: GlobalCtx, previous: String) ! AbiError {
+    _ = previous
+    try (Overrides()).put(ctx)
+    for info in try ctx.server_players() {
+        _ = try Process.after(ctx, TaskOn.Global, 1, 0, (Job { action: "join", sender: info.player, target: info.player }).bytes())
+    }
+}
+
+fn publish_name(ctx: GlobalCtx, p: Player) ! AbiError {
+    for info in try ctx.server_players() {
+        try local(ctx, Job { action: "nickname", sender: p.raw, target: info.player })
+    }
+    _ = try Process.after(ctx, TaskOn.Global, 3, 0, (Job { action: "retrack", target: p.raw }).bytes())
+}
+
+fn administration(ctx: GlobalCtx, who: u64, words: List<String>, cfg: Settings, retry: bool) -> String ! AbiError {
+    let action = match arg(words, 0).to_lower_root() {
+        "props" => String("info"),
+        "lookup" => String("info"),
+        "remove" => String("drop"),
+        "" => String("help"),
+        other => other.copy(),
+    }
+    // `/cs refresh [player]` is the same command as `/skin refresh [player]`.
+    if action == "refresh" { return try command(ctx, "skin", who, words, cfg, retry) }
+    // `/cs skin [name]` is the same command as `/skin [name]`.
+    if action == "skin" { return try command(ctx, "skin", who, words[1..].copy(), cfg, retry) }
+    if not admin_actions().contains(action) { return render(cfg, "admin_unknown", [pair("command", arg(words, 0))]) }
+    if not (try admin_allowed(ctx, who, action)) {
+        return denied_command(ctx, "cs", who, words, cfg, retry)
+    }
+    let kind = arg(words, 1)
+    let name = arg(words, 2)
+    if action == "allow" or action == "revoke" {
+        let full = action == "allow" and words.len() == 3 and (name == "*" or name.to_lower_root() == "calskins.*")
+        if words.len() != 2 and not full { return render(cfg, "access_usage", [pair("action", action)]) }
+        let target = find(ctx, kind) else return render(cfg, "unknown_player", [])
+        let enabled = action == "allow"
+        let player = try ctx.player_name(target)
+        let existing = try Access.of(ctx, target)
+        if enabled {
+            if existing.full or (existing.enabled and not full) {
+                let already: String = if existing.full { "access_already_full" } else { "access_already_allowed" }
+                return render(cfg, already, [pair("player", player)])
+            }
+        } else if not existing.enabled and not existing.full {
+            return render(cfg, "access_not_granted", [pair("player", player)])
+        }
+        try (Access { enabled, full }).put(ctx, target)
+        let key: String = if full { "access_full" } else if enabled { "access_allowed" } else { "access_revoked" }
+        return render(cfg, key, [pair("player", player)])
+    }
+    if action == "setskin" {
+        if words.len() != 3 { return render(cfg, "setskin_usage", []) }
+        let target = find(ctx, kind) else return render(cfg, "unknown_player", [])
+        if not (try ctx.player_online(target)) { return render(cfg, "target_online", []) }
+        if not (try permitted(ctx, who, "command")) or not (try permitted(ctx, who, "command.set")) { return denied_command(ctx, "cs", who, words, cfg, retry) }
+        if not (try permitted(ctx, who, "command.set.other")) and not (try permitted(ctx, who, "command.other")) { return denied_command(ctx, "cs", who, words, cfg, retry) }
+        return try player_action(ctx, Job { sender: who, target: target.raw, action: "set", input: name.copy() }, cfg)
+    }
+    if action == "docs" {
+        return render(cfg, "docs", [pair("actions", actions().join(", ")), pair("admin_actions", admin_actions().join(", "))])
+    }
+    if action == "status" or action == "dump" {
+        let index = try Index.of(ctx)
+        var custom: usize = 0
+        for (k, _) in index.dates { if k.starts_with("custom:") { custom += 1 } }
+        return render(cfg, "admin_{action}", [pair("presets", "{presets.names().len()}"), pair("custom", "{custom}"), pair("cached", "{index.dates.len() - custom}"), pair("network", "{cfg.network}"), pair("mineskin_key", "{not cfg.mineskin_api_key.is_empty()}"), pair("online", "{(try ctx.server_players()).len()}"), pair("restore", "{cfg.apply_on_join}"), pair("gui", "{cfg.enable_menu}"), pair("cooldown", "{cfg.skin_cooldown}"), pair("expiry", "{cfg.cache_minutes}")])
+    }
+    if action == "reload" {
+        try reload(ctx, who)
+        return render(cfg, "reload_reading", [])
+    }
+    if action == "purgeolddata" {
+        let days = i32.parse(kind) else return render(cfg, "purge_usage", [])
+        if days < 0 { return render(cfg, "purge_negative", []) }
+        let before = (try ctx.server_now_millis()) - i64(days) * 86400000
+        var index = try Index.of(ctx)
+        var keys = List<String>()
+        for (key, date) in index.dates {
+            if date < before and key.starts_with("player:") { keys.push(key.copy()) }
+            if keys.len() == 128 { break }
+        }
+        for key in keys {
+            try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, "skin-{key}")
+            _ = index.dates.remove(key)
+        }
+        try index.put(ctx)
+        return render(cfg, "purge_done", [pair("count", "{keys.len()}")])
+    }
+    if action == "drop" or action == "info" {
+        if name.is_empty() or (kind != "player" and kind != "skin") { return render(cfg, "admin_info_usage", [pair("action", action)]) }
+        if kind == "player" {
+            let p = find(ctx, name) else return render(cfg, "unknown_player", [])
+            let uuid = try ctx.player_uuid(p)
+            if action == "drop" {
+                if try ctx.player_online(p) {
+                    try ctx.player_reset_skin(p)
+                    try (Active()).put(ctx, p)
+                }
+                try ctx.player_data_write(uuid, "Wardrobe", encode_record(Wardrobe()))
+                return render(cfg, "player_data_removed", [pair("name", name)])
+            }
+            let ok(w) = decode_record<Wardrobe>(try ctx.player_data_read(uuid, "Wardrobe")) else return render(cfg, "wardrobe_unreadable", [])
+            let key = if w.current.is_empty() { render(cfg, "describe_default", []) } else { try key_label(ctx, w.current.copy(), cfg) }
+            let visible = if try ctx.player_online(p) { describe(try current(ctx, p), cfg) } else { render(cfg, "status_offline", []) }
+            return render(cfg, "admin_player_info", [pair("name", name), pair("key", key), pair("history", "{w.history.len()}"), pair("favourites", "{w.favourites.len()}"), pair("visible", visible)])
+        }
+        let key = try resolve_skin(ctx, name.copy(), arg(words, 3))
+        if action == "drop" {
+            let shown = try display_key(ctx, key.copy())
+            if try remove_skin(ctx, key.copy()) {
+                for info in try ctx.server_players() {
+                    let other = Player { raw: info.player }
+                    var w = try Wardrobe.of(ctx, other)
+                    w.history = without_key(w.history, key.copy())
+                    w.favourites = without_key(w.favourites, key.copy())
+                    try w.put(ctx, other)
+                }
+                return render(cfg, "skin_removed", [pair("skin", shown)])
+            }
+            return render(cfg, "skin_not_removable", [])
+        }
+        let s = try lookup(ctx, key) else return render(cfg, "skin_not_cached", [])
+        return render(cfg, "admin_skin_info", [pair("key", try key_label(ctx, key.copy(), cfg)), pair("info", describe(s, cfg))])
+    }
+    if action == "applyskin" {
+        let targets = try select_players(ctx, kind, who)
+        if targets.is_empty() { return render(cfg, "applyskin_usage", []) }
+        var responses = List<String>()
+        for target in targets {
+            let message = try player_action(ctx, Job { sender: who, target, action: "apply" }, cfg)
+            if responses.len() < 12 { responses.push(message) }
+        }
+        return responses.join("\n")
+    }
+    if action == "customname" or action == "setcustomname" {
+        let targeted = action == "setcustomname" and words.len() > 2
+        if not targeted and who == 0 { return render(cfg, "player_only_admin", []) }
+        let nick = if targeted { name.copy() } else { kind.copy() }
+        if words.len() > (if targeted { 3usize } else { 2usize }) or not provider.valid_name(nick) or nick.contains("-") {
+            return render(cfg, "{action}_usage", [])
+        }
+        let p = if targeted { find(ctx, kind) } else { some(Player { raw: who }) } else return render(cfg, "unknown_player", [])
+        if not (try ctx.player_online(p)) { return render(cfg, "target_online", []) }
+        let reset = nick.to_lower_root() == "reset" or nick.to_lower_root() == (try ctx.player_name(p)).to_lower_root()
+        let value = if reset { String() } else { nick.copy() }
+        if not reset {
+            for info in try ctx.server_players() {
+                if info.player == p.raw { continue }
+                let other = Player { raw: info.player }
+                if (try ctx.player_name(other)).to_lower_root() == value.to_lower_root() or (try Nickname.of(ctx, other)).value.to_lower_root() == value.to_lower_root() { return render(cfg, "nickname_taken", []) }
+            }
+        }
+        try (Nickname { value }).put(ctx, p)
+        try publish_name(ctx, p)
+        let result = if reset { render(cfg, "nickname_reset", []) } else { render(cfg, "nickname_set", [pair("nickname", nick)]) }
+        if p.raw != who { try send(ctx, p.raw, result.copy()) }
+        return result
+    }
+    return try admin_help(ctx, who, cfg)
+}
+
+fn admin_help(ctx: GlobalCtx, who: u64, cfg: Settings) -> String ! AbiError {
+    let visible = try choices_for(ctx, who, true)
+    return template(cfg, "admin_help").replace("%actions%", action_list(visible))
+}

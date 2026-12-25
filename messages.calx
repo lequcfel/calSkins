@@ -1,0 +1,151 @@
+/// Configurable calSkins messages.
+///
+/// Every message output is a markup template: native Calcite text markup
+/// (`<red>`, `<gold>`, `<#rrggbb>`, `<bold>`, `<italic>`, `<underlined>`,
+/// `<strikethrough>`, `<obfuscated>`, `</tag>`, `<reset>`) plus `%name%`
+/// placeholders. Placeholder values are escaped as plain text before
+/// substitution, so player names, URLs and skin labels cannot open or close
+/// markup tags.
+///
+/// Templates come from `Settings.messages` entries shaped `key=template`
+/// (last entry wins), then the legacy settings fields (`prefix`, `applied`,
+/// `cleared`, `denied`, `help`, `menu_title`), then the built-in defaults.
+/// Substitution is single-pass: `%` sequences in values stay literal and are
+/// never expanded again. Unknown placeholders stay literal.
+module messages
+
+import calcite.{AbiError}
+import calcite.kit.{Ctx, Text, TickCtx, from_bytes}
+import model.{Settings, settings}
+import std.nbt.{Tag}
+
+/// Escape a value so it is literal inside markup. Matches `Text.plain`: every
+/// `<` becomes `\<`, which Calcite's markup parser emits as a literal `<`.
+pub fn safe(value: String) -> String {
+    if not value.contains("<") { return value.copy() }
+    return value.replace("<", "\\<")
+}
+
+/// One named placeholder value for `render`.
+pub fn pair(name: String, value: String) -> (String, String) {
+    return (name.copy(), value.copy())
+}
+
+fn find_equal(entry: String) -> usize? {
+    let bytes = entry.to_bytes()
+    var i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 61 { return some(i) }
+        i += 1
+    }
+    return none
+}
+
+fn find_entry(entries: List<String>, key: String) -> String? {
+    let wanted = key.to_lower_root()
+    var found: String? = none
+    for entry in entries {
+        if let at = find_equal(entry.copy()) {
+            if entry[0..at].trim().to_lower_root() == wanted {
+                found = some(entry[at + 1..].copy())
+            }
+        }
+    }
+    return found
+}
+
+/// The configured template for `key`, before placeholder substitution.
+/// Missing keys fall back to the defaults generated in `Settings.messages`.
+pub fn template(cfg: Settings, key: String) -> String {
+    if let value = find_entry(cfg.messages, key.copy()) { return value }
+    if let value = find_entry((Settings()).messages, key.copy()) { return value }
+    return "%{key}%"
+}
+
+/// The configured prefix markup.
+pub fn prefix(cfg: Settings) -> String {
+    return template(cfg, "prefix")
+}
+
+/// Prefix plus an already-rendered body. An empty body stays empty.
+pub fn with_prefix(cfg: Settings, body: String) -> String {
+    if body.is_empty() { return String() }
+    return "{prefix(cfg)}{body}"
+}
+
+/// Render one message body (without prefix) as markup.
+pub fn render(cfg: Settings, key: String, vars: List<(String, String)>) -> String {
+    return substitute(template(cfg, key), vars)
+}
+
+/// Render one message body with the configured prefix, as markup.
+pub fn full(cfg: Settings, key: String, vars: List<(String, String)>) -> String {
+    return with_prefix(cfg, render(cfg, key, vars))
+}
+
+/// Render one message body using the current settings (including live overrides).
+pub fn render_for<C: TickCtx>(ctx: C, key: String, vars: List<(String, String)>) -> String ! AbiError {
+    return render(try settings(ctx), key, vars)
+}
+
+/// Render one message with prefix using the current settings.
+pub fn full_for<C: TickCtx>(ctx: C, key: String, vars: List<(String, String)>) -> String ! AbiError {
+    return full(try settings(ctx), key, vars)
+}
+
+/// The component NBT bytes for markup, for titles and item custom names.
+pub fn component_bytes<C: Ctx>(ctx: C, markup: String) -> List<u8> ! AbiError {
+    return try Text.parse(markup.copy()).component(ctx)
+}
+
+/// The component NBT tag for markup, for inventory `custom_name` components.
+pub fn component_tag<C: Ctx>(ctx: C, markup: String) -> Tag ! AbiError {
+    return try from_bytes(try component_bytes(ctx, markup))
+}
+
+fn placeholder_byte(b: u8) -> bool {
+    return (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57) or b == 95
+}
+
+/// Replace `%name%` tokens in one pass. Values are escaped with `safe`, and
+/// text inserted for one placeholder is never scanned for further tokens.
+pub fn substitute(tpl: String, vars: List<(String, String)>) -> String {
+    if vars.is_empty() { return tpl.copy() }
+    let bytes = tpl.to_bytes()
+    var out = String()
+    var i: usize = 0
+    var start: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 37 {
+            var j = i + 1
+            var valid = true
+            while j < bytes.len() and bytes[j] != 37 {
+                if not placeholder_byte(bytes[j]) {
+                    valid = false
+                    break
+                }
+                j += 1
+            }
+            if valid and j > i + 1 and j < bytes.len() {
+                let name = tpl[i + 1..j].copy()
+                var value: String? = none
+                for (k, v) in vars {
+                    if k == name {
+                        value = some(v.copy())
+                        break
+                    }
+                }
+                if let found = value {
+                    if start < i { out.push_str(tpl[start..i].copy()) }
+                    out.push_str(safe(found))
+                    i = j + 1
+                    start = i
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if start < bytes.len() { out.push_str(tpl[start..bytes.len()].copy()) }
+    return out
+}

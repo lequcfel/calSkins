@@ -1,0 +1,389 @@
+module model
+
+import calcite.{AbiError, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SAVED, Player, STATUS_BAD_LAYOUT}
+import calcite.attrs.{Owner, config, nbt, save, session}
+import calcite.kit.{Configured, Nbt, TickCtx, config_table, from_bytes, to_bytes}
+import std.bytes.{hex}
+import std.hash.{sha256}
+import std.nbt.{Tag}
+import std.toml.{Toml}
+import presets
+
+@config
+pub struct Settings {
+    /// Every message template as "key=template", once per key. Defaults support native
+    /// Calcite markup (<red>, <#rrggbb>, <bold>, <underlined>, ...) and %placeholder%
+    /// variables. Placeholder values are escaped as plain text. If a key is absent,
+    /// its built-in default is used.
+    pub messages: List<String> = [
+        "prefix=[calSkins] ",
+        "applied=Skin set to %skin% for %player%.",
+        "cleared=Skin cleared for %player%.",
+        "denied=<red>You do not have permission.</red>",
+        "help=/skin set <name> | refresh | url <image> [slim|classic] | clear | info | update | undo | history | favourite | favourites | random | edit | search | upload | menu",
+        "menu_title=Skins",
+        "cache_full=Cache full. Ask an admin to purge old entries.",
+        "cooldown=Please wait %seconds%s.",
+        "invalid_skin=Invalid skin. Use a name, UUID or image URL.",
+        "invalid_url=Invalid or disallowed image URL.",
+        "skin_unavailable=Skin unavailable.",
+        "network_disabled=Network lookups disabled.",
+        "invalid_account=Invalid account name.",
+        "http_start_failed=Could not start HTTP request. Check net_http and server limits.",
+        "lookup_pending=Looking up %skin%...",
+        "lookup_failed=%error%",
+        "session_unavailable=Session server unavailable.",
+        "reload_reading=Reading files/config.toml...",
+        "reload_use_file=Use plugins/calskins/files/config.toml for live reload (max 32 KB), or restart to read the main config.toml.",
+        "reload_loaded=Loaded files/config.toml for this session.",
+        "reload_invalid=Invalid config. Previous settings kept.",
+        "refresh_no_dimension=Refresh needs another loaded dimension.",
+        "refresh_teleport_failed=Could not refresh skin view (%error%).",
+        "refresh_cancelled=Skin refresh was cancelled.",
+        "refresh_progress=Refreshing skin view...",
+        "refresh_other=Refreshing skin view for %player%...",
+        "refresh_done=Skin view refreshed.",
+        "refresh_return_failed=Could not return to your previous location. Ask an operator to teleport you back.",
+        "refresh_close_menu=Close open menus before refreshing.",
+        "refresh_dismount=Dismount before refreshing.",
+        "refresh_dead=Cannot refresh while dead.",
+        "refresh_spectator=Skin refresh is not available in spectator mode.",
+        "refresh_notice=%message%",
+        "skull_received=Received %skin%'s head.",
+        "skull_inventory_full=Inventory full. Free a slot first.",
+        "skull_queued=Queued head for %player%.",
+        "history_changed=History changed. Try again.",
+        "toggle_no_skin=Select a skin first.",
+        "toggle_unknown_skin=Unknown skin.",
+        "toggle_full=Favourite list full.",
+        "favourite_added=Added %skin% to favourites.",
+        "favourite_removed=Removed %skin% from favourites.",
+        "help_actions=/skin %actions%",
+        "search_results=%results% https://namemc.com/minecraft-skins/tag/%query%",
+        "upload_link=https://skinsrestorer.net/upload — use /skin url <image URL> to import.",
+        "player_only=Use this command in game.",
+        "player_only_admin=Run this command in game.",
+        "edit_links=https://minecraft.novaskin.me/?skin=%texture%\nhttps://skinsrestorer.net/skinedit",
+        "skulls_disabled=Skulls are disabled.",
+        "menu_disabled=Menu disabled.",
+        "usage_action=Usage: /skin %action% <name or URL> [slim|classic] [player]",
+        "expected_url=Expected an http:// or https:// skin URL.",
+        "invalid_arguments=Invalid arguments.",
+        "describe_default=default",
+        "describe_skin=%skin% (signed: %signed%) %url%",
+        "key_label_player=player:%name%",
+        "target_online=Specify an online player.",
+        "info_player=%player%: %selected%; visible: %visible%",
+        "no_history=No history yet.",
+        "no_favourites=No favourites yet.",
+        "history_list=history: %items%",
+        "favourites_list=favourites: %items%",
+        "no_available_skins=No available skins.",
+        "no_previous_skin=No previous skin.",
+        "status_offline=offline",
+        "access_usage=/cs %action% <player>",
+        "access_allowed=Allowed %player% to use personal calSkins commands.",
+        "access_already_allowed=<blue>%player%</blue> already has permission to use personal calSkins commands.",
+        "access_already_full=<blue>%player%</blue> already has full calSkins admin access.",
+        "access_not_granted=<blue>%player%</blue> has no saved calSkins access to revoke.",
+        "access_full=Granted full calSkins administration to %player%.",
+        "access_revoked=Revoked saved calSkins access for %player%.",
+        "unknown_player=Unknown player.",
+        "setskin_usage=/cs setskin <player> <skin>",
+        "docs=/skin: calskins.command + calskins.command.<action> (%actions%)\n/skins: calskins.command + calskins.command.gui\n/skull: calskins.command.skull\n/cs refresh [player]: same as /skin refresh [player]\n/cs skin [name]: same as /skin [name]\n/cs and /calskins: calskins.admincommand + calskins.admincommand.<action> (%admin_actions%)\nTargets: add calskins.command.<action>.other or calskins.command.other. Bypass: calskins.bypasscooldown, calskins.bypassdisabled. Optional: calskins.skin.<name>.",
+        "admin_status=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%",
+        "admin_dump=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%\nCalcite API 1.15; online: %online%; restore: %restore%; GUI: %gui%; cooldown: %cooldown%s; expiry: %expiry%m",
+        "purge_usage=/cs purgeolddata <days>",
+        "purge_negative=Days must be non-negative.",
+        "purge_done=Purged %count% cached profiles (up to 128 per run).",
+        "admin_info_usage=/cs %action% player|skin <name>",
+        "player_data_removed=Removed player data for %name%.",
+        "wardrobe_unreadable=Could not read the saved wardrobe.",
+        "admin_player_info=%name%: %key%; history: %history%; favourites: %favourites%; visible: %visible%",
+        "skin_removed=Removed %skin%.",
+        "skin_not_removable=Skin not found or built in.",
+        "skin_not_cached=Skin not cached.",
+        "admin_skin_info=%key%: %info%",
+        "applyskin_usage=/cs applyskin <online player>",
+        "setcustomname_usage=/cs setcustomname <player> <nickname|reset>",
+        "customname_usage=/cs customname <nickname|reset>",
+        "nickname_taken=That name is already in use.",
+        "nickname_reset=Nickname reset.",
+        "nickname_set=Nickname set to %nickname%.",
+        "admin_unknown=Unknown command: %command%. Use /cs help to see available commands.",
+        "admin_help=/cs %actions%",
+        "menu_catalog=Catalog",
+        "menu_history=History",
+        "menu_favourites=Favourites",
+        "menu_hint=Click to wear | Shift-click to toggle favourite",
+        "menu_previous=Previous page",
+        "menu_back=Back",
+        "menu_next=Next page",
+        "menu_remove_name=Remove name",
+        "menu_remove_both=Remove skin & name",
+        "menu_clear=Clear skin",
+        "menu_head=%skin%",
+    ]
+    pub enable_menu: bool = true
+    pub enable_skulls: bool = true
+    pub apply_on_join: bool = true
+    /// Attempt a Mojang lookup on join when the player has no account skin.
+    pub restore_offline_players: bool = true
+    pub default_skin: String = ""
+    pub network: bool = true
+    pub mineskin_api_key: String = ""
+    pub mineskin_unlisted: bool = true
+    /// Exact hostnames; empty allows all. Image URLs are submitted to MineSkin.
+    pub allowed_hosts: List<String> = []
+    pub disabled_skins: List<String> = []
+    pub per_skin_permissions: bool = false
+    pub skin_cooldown: i32 = 30
+    pub skull_cooldown: i32 = 30
+    /// Minimum seconds between explicit /skin refresh requests by one player.
+    pub refresh_cooldown: i32 = 10
+    /// Use a same-dimension packet respawn for /skin refresh; disable to use the dimension round trip.
+    pub packet_refresh: bool = true
+    pub error_cooldown: i32 = 5
+    pub cache_minutes: i32 = 15
+    pub uuid_cache_seconds: i32 = 60
+    pub max_history: i32 = 36
+    pub max_favourites: i32 = 180
+    pub show_cached_players: bool = true
+    /// Override default access for permission nodes, e.g. ["command.set=op", "command.refresh.other=3"].
+    /// Values: everyone, op/op2, op1, op3, op4, nobody, or 0-5. Requires a restart (or main config reload).
+    pub permission_defaults: List<String> = []
+}
+
+@session(per: Owner.Global)
+pub struct Overrides {
+    pub text: String = ""
+}
+
+fn entry_parts(entry: String) -> (String, String)? {
+    let bytes = entry.to_bytes()
+    var i: usize = 0
+    while i < bytes.len() {
+        if bytes[i] == 61 { return some((entry[0..i].trim().to_lower_root(), entry[i + 1..].copy())) }
+        i += 1
+    }
+    return none
+}
+
+fn default_message(key: String) -> String {
+    for entry in (Settings()).messages {
+        if let pair = entry_parts(entry) {
+            if pair.0 == key { return pair.1 }
+        }
+    }
+    return String()
+}
+
+fn legacy_keys() -> List<String> {
+    return ["prefix", "applied", "cleared", "denied", "help", "menu_title"]
+}
+
+/// Older configs stored these six replies at the top level. Preserve them unless
+/// a messages entry explicitly overrides the built-in default for that key.
+fn apply_legacy(cfg: mut Settings, text: String) -> Settings {
+    let ok(m) = config_table(text) else return cfg.copy()
+    for key in legacy_keys() {
+        if let v = m.find(key.copy()) {
+            if let Toml.Str(raw) = v {
+                let value = raw.copy()
+                var found: i64 = -1
+                var explicit = false
+                var i: usize = 0
+                while i < cfg.messages.len() {
+                    if let pair = entry_parts(cfg.messages[i].copy()) {
+                        if pair.0 == key {
+                            found = i64.wrap(i)
+                            explicit = pair.1 != default_message(key.copy())
+                        }
+                    }
+                    i += 1
+                }
+                if explicit { continue }
+                if found >= 0 {
+                    cfg.messages[usize.wrap(found)] = "{key}={value}"
+                } else { cfg.messages.push("{key}={value}") }
+            }
+        }
+    }
+    return cfg.copy()
+}
+
+pub fn settings<C: TickCtx>(ctx: C) -> Settings ! AbiError {
+    let extra = try Overrides.of(ctx)
+    if not extra.text.is_empty() {
+        if let ok(loaded) = Settings.config_from_text(extra.text.copy()) {
+            var cfg = loaded
+            return apply_legacy(mut cfg, extra.text.copy())
+        }
+    }
+    var cfg = try Settings.get(ctx)
+    let text = try GlobalCtx { token: ctx.tick_token() }.config_read()
+    return apply_legacy(mut cfg, text)
+}
+
+@nbt
+pub struct Skin {
+    pub value: String = ""
+    pub signature: String = ""
+    pub display: String = ""
+    pub input: String = ""
+    pub variant: String = ""
+    pub updated: i64 = 0
+    pub account: String = ""
+}
+
+impl Skin {
+    pub fn property(self) -> List<u8> {
+        var prop = LinkedMap<String, Tag>()
+        prop.insert("value", Tag.String(self.value.copy()))
+        if not self.signature.is_empty() { prop.insert("signature", Tag.String(self.signature.copy())) }
+        return to_bytes(Tag.Compound(prop))
+    }
+}
+
+@save
+pub struct Access {
+    pub enabled: bool = false
+    pub full: bool = false
+}
+
+pub fn granted<C: TickCtx>(ctx: C, p: Player, node: String) -> bool ! AbiError {
+    return saved_grant(try Access.of(ctx, p), node)
+}
+
+pub fn saved_grant(access: Access, node: String) -> bool {
+    if access.full or not access.enabled { return access.full }
+    // Explicit allowlist: new commands, targets and bypasses never inherit a grant.
+    let safe: List<String> = ["command", "command.gui", "command.set", "command.url", "command.clear", "command.update", "command.refresh", "command.undo", "command.random", "command.favourite", "command.favourites", "command.history", "command.search", "command.edit", "command.upload", "command.help", "admincommand.customname", "admincommand.help"]
+    return safe.contains(node)
+}
+
+pub fn check<C: TickCtx>(ctx: C, p: Player, node: String) -> bool ! AbiError {
+    let global = GlobalCtx { token: ctx.tick_token() }
+    return (try global.permission_check(p, "calskins.all")) or (try granted(ctx, p, node)) or (try global.permission_check(p, "calskins.{node}"))
+}
+
+@save
+pub struct Nickname {
+    pub value: String = ""
+}
+
+@save
+pub struct Wardrobe {
+    pub current: String = ""
+    pub cleared: bool = false
+    pub history: List<String> = []
+    pub favourites: List<String> = []
+    pub skin_until: i64 = 0
+    pub skull_until: i64 = 0
+    pub refresh_until: i64 = 0
+}
+
+@session
+pub struct Active {
+    pub layer: List<u8> = []
+    pub managed: bool = false
+    pub change: u64 = 0
+    pub skull: u64 = 0
+}
+
+// Keep texture blobs in independent records so reading one skin costs the same
+// regardless of how many players have visited.
+@save(per: Owner.Global)
+pub struct Index {
+    pub dates: SortedMap<String, i64> = SortedMap<String, i64>()
+}
+
+pub fn image_key(input: String, variant: String) -> String {
+    return "url:{hex(sha256("{variant}:{input}".to_bytes()))}"
+}
+
+pub fn lookup<C: TickCtx>(ctx: C, key: String) -> Skin? ! AbiError {
+    if key.is_empty() { return none }
+    if let (v, s) = presets.get(key) { return some(Skin { value: v, signature: s, display: preset_name(key) }) }
+    if key.len() > 100 { return none }
+    // Both contexts expose data_read with the same ABI and owner rules.
+    let raw = try (GlobalCtx { token: ctx.tick_token() }).data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, "skin-{key}")
+    if raw.is_empty() { return none }
+    let ok(skin) = Skin.from_nbt(try from_bytes(raw)) else fail AbiError { code: STATUS_BAD_LAYOUT }
+    return some(skin)
+}
+
+pub const CACHE_LIMIT: usize = 4096
+pub const CACHE_FULL: str = "Cache full. Ask an admin to purge old entries."
+
+// Other requests may have filled the last slot while HTTP was in flight.
+pub fn store(ctx: GlobalCtx, key: String, skin: Skin) -> bool ! AbiError {
+    var index = try Index.of(ctx)
+    if index.dates.len() >= CACHE_LIMIT and not index.dates.contains(key) { return false }
+    index.dates.insert(key.copy(), skin.updated)
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, "skin-{key}", to_bytes(skin.to_nbt()))
+    try index.put(ctx)
+    return true
+}
+
+pub fn remove_skin(ctx: GlobalCtx, key: String) -> bool ! AbiError {
+    var index = try Index.of(ctx)
+    if not index.dates.contains(key) { return false }
+    _ = index.dates.remove(key)
+    try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SAVED, "skin-{key}")
+    try index.put(ctx)
+    return true
+}
+
+fn preset_name(key: String) -> String {
+    return match key {
+        "steve" => String("Steve"),
+        "alex" => String("Alex"),
+        "notch" => String("Notch"),
+        "feinberg" => String("Feinberg"),
+        "tubbo_" => String("Tubbo_"),
+        "technoblade" => String("Technoblade"),
+        _ => key.copy(),
+    }
+}
+
+pub fn catalog<C: TickCtx>(ctx: C, players: bool) -> List<String> ! AbiError {
+    var keys = presets.names()
+    for (key, _) in (try Index.of(ctx)).dates {
+        if key.starts_with("custom:") or (players and key.starts_with("player:")) {
+            let name = label(key).to_lower_root()
+            if name == "skinsrestorer" or keys.contains(name) { continue }
+            keys.push(key.copy())
+        }
+    }
+    return keys
+}
+
+pub fn label(key: String) -> String {
+    if key.starts_with("player:") or key.starts_with("custom:") { return key[7..].copy() }
+    if key.starts_with("url:") and key.len() >= 12 { return "URL {key[4..12]}" }
+    return key.copy()
+}
+
+/// User-facing name for a key: stored display text when present (preserves canonical
+/// Mojang capitalization such as Notch or Tubbo_), else the derived label.
+pub fn display_key<C: TickCtx>(ctx: C, key: String) -> String ! AbiError {
+    if key.is_empty() { return String() }
+    if key.starts_with("player:") or key.starts_with("custom:") {
+        if let s = try lookup(ctx, key.copy()) {
+            if not s.display.is_empty() { return s.display.copy() }
+        }
+    }
+    return preset_name(label(key))
+}
+
+pub fn prepend(key: String, old: List<String>, max: i32) -> List<String> {
+    var out = List<String>()
+    if max <= 0 { return out }
+    out.push(key.copy())
+    for item in old {
+        if out.len() >= usize.wrap(max.min(256)) { break }
+        out.push(item.copy())
+    }
+    return out
+}

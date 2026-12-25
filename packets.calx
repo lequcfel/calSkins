@@ -1,0 +1,924 @@
+module packets
+
+import calcite.{AbiError, CALL_KIND_PACKET, Connection, DIRECTION_CLIENTBOUND, DIRECTION_SERVERBOUND, GlobalCtx, LOG_LEVEL_WARN, NetCtx, Player, PRIORITY_NORMAL, PRIORITY_OBSERVE, PROTOCOL_STATE_PLAY, RegionCtx, Uuid}
+import calcite.attrs.{nbt}
+import calcite.kit.{Part, from_bytes, to_bytes}
+import model.{Active}
+import std.bytes
+import std.nbt.{Tag, decode_any}
+
+// Play clientbound packet IDs in Calcite's protocol 779 (Minecraft 26.4.1).
+const CB_LOGIN: u32 = 51
+const CB_RESPAWN: u32 = 85
+const CB_PLAYER_ABILITIES: u32 = 66
+const CB_SET_HELD_SLOT: u32 = 108
+const CB_CHANGE_DIFFICULTY: u32 = 11
+const CB_SET_HEALTH: u32 = 107
+const CB_SET_EXPERIENCE: u32 = 106
+const CB_CONTAINER_SET_CONTENT: u32 = 19
+const CB_CONTAINER_SET_SLOT: u32 = 21
+const CB_SET_PLAYER_INVENTORY: u32 = 111
+const CB_SET_CURSOR_ITEM: u32 = 99
+const CB_UPDATE_MOB_EFFECT: u32 = 136
+const CB_REMOVE_MOB_EFFECT: u32 = 80
+const CB_POST_EFFECTS: u32 = 84
+const CB_ENTITY_EVENT: u32 = 35
+const CB_SET_PASSENGERS: u32 = 110
+const CB_OPEN_SCREEN: u32 = 61
+const CB_CONTAINER_CLOSE: u32 = 18
+const CB_PLAYER_POSITION: u32 = 74
+const CB_GAME_EVENT: u32 = 40
+const CB_SET_DEFAULT_SPAWN: u32 = 100
+const CB_PLAYER_INFO_REMOVE: u32 = 71
+const CB_PLAYER_INFO_UPDATE: u32 = 72
+const SB_CHAT_SESSION_UPDATE: u32 = 10
+const SB_CONTAINER_CLICK: u32 = 18
+const SB_CONTAINER_CLOSE: u32 = 19
+const SB_SET_CREATIVE_SLOT: u32 = 57
+
+const CURRENT: u64 = 0x0900000000000000
+
+// The order these subscriptions are registered in, which is their target index.
+const I_LOGIN: u64 = 0
+const I_RESPAWN: u64 = 1
+const I_ABILITIES: u64 = 2
+const I_HELD: u64 = 3
+const I_DIFFICULTY: u64 = 4
+const I_SPAWN: u64 = 5
+const I_HEALTH: u64 = 6
+const I_EXPERIENCE: u64 = 7
+const I_CONTENT: u64 = 8
+const I_SLOT: u64 = 9
+const I_PLAYER_INVENTORY: u64 = 10
+const I_CURSOR: u64 = 11
+const I_ADD_EFFECT: u64 = 12
+const I_REMOVE_EFFECT: u64 = 13
+const I_POST_EFFECTS: u64 = 14
+const I_ENTITY_EVENT: u64 = 15
+const I_PASSENGERS: u64 = 16
+const I_OPEN_SCREEN: u64 = 17
+const I_CONTAINER_CLOSE: u64 = 18
+const I_PLAYER_INFO: u64 = 19
+const I_CHAT_SESSION: u64 = 20
+const I_CLIENT_CONTAINER_CLOSE: u64 = 21
+const I_CREATIVE_SLOT: u64 = 22
+const I_FORCE_CONTAINER_CLICK: u64 = 23
+
+const MAX_INVENTORY_CACHE: usize = 100000
+const MAX_EFFECT_CACHE: usize = 10000
+
+@nbt
+pub struct PacketState {
+    pub aliases: List<String> = []
+    pub entity: i32 = 0
+    pub spawn: List<u8> = []
+    pub abilities: List<u8> = []
+    pub held: List<u8> = []
+    pub difficulty: List<u8> = []
+    pub spawn_pos: List<u8> = []
+    pub health: List<u8> = []
+    pub experience: List<u8> = []
+    pub inventory: List<u8> = []
+    pub inventory_ok: bool = true
+    pub cursor: List<u8> = []
+    pub effects: List<u8> = []
+    pub post: List<u8> = []
+    pub permission: List<u8> = []
+    pub chat: List<u8> = []
+    pub display: List<u8> = []
+    pub hat: bool = true
+    pub listed: bool = true
+    pub latency: i32 = 0
+    pub order: i32 = 0
+    pub ride: i32 = 0
+    pub screen: bool = false
+    pub synced: bool = false
+    pub base: u32 = 0
+    pub creative_packets: i32 = 0
+    pub creative_seen: i32 = 0
+}
+
+pub struct Capture {}
+
+impl Part for Capture {
+    fn part_load(ctx: GlobalCtx) ! AbiError {
+        let ids: List<u32> = [CB_LOGIN, CB_RESPAWN, CB_PLAYER_ABILITIES, CB_SET_HELD_SLOT, CB_CHANGE_DIFFICULTY, CB_SET_DEFAULT_SPAWN, CB_SET_HEALTH, CB_SET_EXPERIENCE, CB_CONTAINER_SET_CONTENT, CB_CONTAINER_SET_SLOT, CB_SET_PLAYER_INVENTORY, CB_SET_CURSOR_ITEM, CB_UPDATE_MOB_EFFECT, CB_REMOVE_MOB_EFFECT, CB_POST_EFFECTS, CB_ENTITY_EVENT, CB_SET_PASSENGERS, CB_OPEN_SCREEN, CB_CONTAINER_CLOSE, CB_PLAYER_INFO_UPDATE]
+        for id in ids {
+            let priority = if id == CB_PLAYER_INFO_UPDATE { PRIORITY_NORMAL } else { PRIORITY_OBSERVE }
+            _ = try ctx.packet_intercept(PROTOCOL_STATE_PLAY, DIRECTION_CLIENTBOUND, id, priority)
+        }
+        _ = try ctx.packet_intercept(PROTOCOL_STATE_PLAY, DIRECTION_SERVERBOUND, SB_CHAT_SESSION_UPDATE, PRIORITY_OBSERVE)
+        _ = try ctx.packet_intercept(PROTOCOL_STATE_PLAY, DIRECTION_SERVERBOUND, SB_CONTAINER_CLOSE, PRIORITY_OBSERVE)
+        _ = try ctx.packet_intercept(PROTOCOL_STATE_PLAY, DIRECTION_SERVERBOUND, SB_SET_CREATIVE_SLOT, PRIORITY_OBSERVE)
+        // Normal priority so the packet's state id can be changed to force Calcite to send the
+        // authoritative inventory after client-predicted clicks/moves/drops.
+        _ = try ctx.packet_intercept(PROTOCOL_STATE_PLAY, DIRECTION_SERVERBOUND, SB_CONTAINER_CLICK, PRIORITY_NORMAL)
+    }
+
+    fn part_call(token: u64, kind: u32, target: u64, data: List<u8>) -> i32? {
+        if kind != CALL_KIND_PACKET { return none }
+        let ctx = NetCtx { token: token }
+        let connection = Connection { raw: CURRENT }
+        let raw_index = target & 0xFFFFFFFF
+        let raw = match ctx.connection_state_read(connection) {
+            ok(value) => value,
+            err(_) => List<u8>(),
+        }
+        var state = decode_state(raw)
+        if not state.synced {
+            // The first play packet of a connection is login. Its subscription number is
+            // this plugin's base: the host numbers subscriptions across all plugins.
+            if parse_login(data) == none { return some(0) }
+            let base = u32.wrap(raw_index)
+            apply_packet(mut state, I_LOGIN, data)
+            state.base = base
+            state.synced = true
+        } else {
+            if raw_index < u64(state.base) { return some(0) }
+            let index = raw_index - u64(state.base)
+            if index > I_FORCE_CONTAINER_CLICK { return some(0) }
+            if index == I_CREATIVE_SLOT {
+                // Creative inventory changes are client-predicted and not echoed by the server.
+                // Mirror the slot into the captured inventory as a clientbound slot update.
+                apply_creative_slot(mut state, data)
+                if let err(e) = ctx.connection_state_write(connection, to_bytes(state.to_nbt())) { return some(e.code) }
+                return some(0)
+            }
+            if index == I_FORCE_CONTAINER_CLICK {
+                // A stale state id makes Calcite call broadcastFullState after the click, which
+                // sends the real inventory and keeps the captured replay authoritative.
+                if let replacement = click_for_resync(data) {
+                    if let err(e) = ctx.packet_replace(replacement) { return some(e.code) }
+                }
+                return some(0)
+            }
+            var account: Uuid? = none
+            if index == I_PLAYER_INFO {
+                match ctx.connection_player(connection) {
+                    ok(player) => {
+                        match ctx.player_uuid(player) {
+                            ok(id) => account = some(id),
+                            err(_) => {},
+                        }
+                    },
+                    err(_) => {},
+                }
+            }
+            if index == I_PLAYER_INFO {
+                var replacement = List<u8>()
+                update_player_info(mut state, data, account, mut replacement)
+                if not replacement.is_empty() {
+                    if let err(e) = ctx.packet_replace(replacement) { return some(e.code) }
+                }
+            } else { apply_packet(mut state, index, data) }
+        }
+        if let err(e) = ctx.connection_state_write(connection, to_bytes(state.to_nbt())) { return some(e.code) }
+        return some(0)
+    }
+}
+
+pub fn alias(ctx: RegionCtx, viewer: Player, id: Uuid, name: String) ! AbiError {
+    let conn = try ctx.player_connection(viewer)
+    var state = decode_state(try ctx.connection_state_read(conn))
+    let key = "{id.most}:{id.least}:"
+    state.aliases.retain(|row| not row.starts_with(key))
+    if not name.is_empty() { state.aliases.push("{key}{name}") }
+    let viewer_id = try ctx.player_uuid(viewer)
+    if viewer_id.most == id.most and viewer_id.least == id.least {
+        state.display = [0]
+    }
+    try ctx.connection_state_write(conn, to_bytes(state.to_nbt()))
+    var out: List<u8> = [32, 1]
+    write_uuid(mut out, id)
+    if name.is_empty() { out.push(0) } else {
+        out.push(1)
+        out.extend(to_bytes(Tag.String(name.copy())))
+    }
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_PLAYER_INFO_UPDATE, out)
+}
+
+fn decode_state(raw: List<u8>) -> PacketState {
+    if raw.is_empty() { return PacketState() }
+    let ok(tag) = from_bytes(raw) else return PacketState()
+    let ok(state) = PacketState.from_nbt(tag) else return PacketState()
+    return state
+}
+
+fn read_varint(b: List<u8>, at: usize, out: mut i32) -> usize? {
+    var value: u32 = 0
+    var shift: u32 = 0
+    var i = at
+    while i < b.len() and shift < 35 {
+        let byte = b[i]
+        value = value | (u32(byte & 0x7F) << shift)
+        i += 1
+        if byte & 0x80 == 0 {
+            out = i32.wrap(value)
+            return some(i)
+        }
+        shift += 7
+    }
+    return none
+}
+
+fn write_varint(out: mut List<u8>, value: i32) {
+    var v = u32.wrap(value)
+    while v >= 0x80 {
+        out.push(u8.wrap((v & 0x7F) | 0x80))
+        v = v >> 7
+    }
+    out.push(u8.wrap(v))
+}
+
+fn write_string(out: mut List<u8>, text: String) {
+    let raw = text.to_bytes()
+    write_varint(mut out, i32.wrap(raw.len()))
+    out.extend(raw)
+}
+
+fn write_uuid(out: mut List<u8>, id: Uuid) {
+    bytes.put_u64_be(mut out, id.most)
+    bytes.put_u64_be(mut out, id.least)
+}
+
+fn encoded_record(kind: u8, body: List<u8>) -> List<u8> {
+    var out: List<u8> = [kind]
+    write_varint(mut out, i32.wrap(body.len()))
+    out.extend(body)
+    return out
+}
+
+fn append_inventory(state: mut PacketState, kind: u8, body: List<u8>) {
+    if not state.inventory_ok { return }
+    let record = encoded_record(kind, body)
+    if state.inventory.len() + record.len() > MAX_INVENTORY_CACHE {
+        state.inventory_ok = false
+        state.inventory = []
+        return
+    }
+    state.inventory.extend(record)
+}
+
+fn skip_varint(body: List<u8>, at: usize) -> usize? {
+    var value = 0i32
+    return read_varint(body, at, mut value)
+}
+
+// Checks the ChatSession layout: UUID, expiry, DER key byte array and signature byte array.
+fn valid_chat_session(body: List<u8>) -> bool {
+    if body.len() < 26 { return false }
+    var at = 24usize
+    for _ in 0..2 {
+        var length = 0i32
+        let start = read_varint(body, at, mut length) else return false
+        if length < 0 or length > 4096 { return false }
+        if start + usize.wrap(length) > body.len() { return false }
+        at = start + usize.wrap(length)
+    }
+    return at == body.len()
+}
+
+// Validates SpawnInfo at `start` and gives (game_type_start, game_type_end,
+// previous_game_type_end, end).
+fn spawn_ends(body: List<u8>, start: usize) -> (usize, usize, usize, usize)? {
+    var at = start
+    let after_type = skip_varint(body, at) else return none
+    at = after_type
+    let after_dim = skip_string(body, at) else return none
+    at = after_dim
+    let game_start = at
+    let game_end = skip_varint(body, at) else return none
+    let after_previous = skip_varint(body, game_end) else return none
+    at = after_previous
+    if at + 2 > body.len() { return none }
+    at += 1
+    let has_death = body[at]
+    at += 1
+    if has_death != 0 {
+        let after_location = skip_string(body, at) else return none
+        if after_location + 8 > body.len() { return none }
+        at = after_location + 8
+    }
+    for _ in 0..2 {
+        let after = skip_varint(body, at) else return none
+        at = after
+    }
+    return some((game_start, game_end, after_previous, at))
+}
+
+fn patch_spawn_mode(spawn: List<u8>, mode: i32) -> List<u8>? {
+    let (game_start, _, previous_end, end) = spawn_ends(spawn, 0) else return none
+    if end != spawn.len() { return none }
+    var out = spawn[0..game_start].copy()
+    write_varint(mut out, mode)
+    write_varint(mut out, mode + 1)
+    out.extend(spawn[previous_end..end].copy())
+    return some(out)
+}
+
+fn parse_login(body: List<u8>) -> (i32, List<u8>)? {
+    if body.len() < 8 { return none }
+    let entity = bytes.i32_be(body, 0)
+    var at = 5usize
+    var count = 0i32
+    let after_count = read_varint(body, at, mut count) else return none
+    at = after_count
+    if count < 0 or count > 1024 { return none }
+    for _ in 0..usize.wrap(count) {
+        var length = 0i32
+        let after_len = read_varint(body, at, mut length) else return none
+        at = after_len
+        if length < 0 or at + usize.wrap(length) > body.len() { return none }
+        at += usize.wrap(length)
+    }
+    for _ in 0..3 {
+        var value = 0i32
+        let after = read_varint(body, at, mut value) else return none
+        at = after
+    }
+    if at + 3 > body.len() { return none }
+    at += 3
+    let spawn_start = at
+    let spawn_bounds = spawn_ends(body, spawn_start) else return none
+    let spawn_end = spawn_bounds.3
+    if spawn_end + 2 > body.len() { return none }
+    return some((entity, body[spawn_start..spawn_end].copy()))
+}
+
+fn skip_string(body: List<u8>, at: usize) -> usize? {
+    var length = 0i32
+    let start = read_varint(body, at, mut length) else return none
+    if length < 0 or start + usize.wrap(length) > body.len() { return none }
+    return some(start + usize.wrap(length))
+}
+
+fn skip_byte_array(body: List<u8>, at: usize) -> usize? {
+    return skip_string(body, at)
+}
+
+fn update_player_info(state: mut PacketState, body: List<u8>, account: Uuid?, replacement: mut List<u8>) {
+    if body.is_empty() { return }
+    let actions = body[0]
+    var at = 1usize
+    var count = 0i32
+    let after_count = read_varint(body, at, mut count) else return
+    at = after_count
+    if count < 0 or count > 4096 { return }
+    var changed = List<u8>()
+    var copied = 0usize
+    for _ in 0..usize.wrap(count) {
+        if at + 16 > body.len() { return }
+        var is_own = false
+        if let id = account {
+            is_own = bytes.u64_be(body, at) == id.most and bytes.u64_be(body, at + 8) == id.least
+        }
+        var nick = String()
+        if not state.aliases.is_empty() and actions & 33 != 0 {
+            let key = "{bytes.u64_be(body, at)}:{bytes.u64_be(body, at + 8)}:"
+            for row in state.aliases {
+                if row.starts_with(key) { nick = row.split(":")[2].copy(); break }
+            }
+        }
+        at += 16
+        if actions & 1 != 0 {
+            let after_name = skip_string(body, at) else return
+            // Only remote entities need an alias in their profile for the overhead label.
+            if not nick.is_empty() and not is_own {
+                changed.extend(body[copied..at].copy())
+                write_string(mut changed, nick)
+                copied = after_name
+            }
+            at = after_name
+            var properties = 0i32
+            let after_props = read_varint(body, at, mut properties) else return
+            at = after_props
+            if properties < 0 or properties > 16 { return }
+            for _ in 0..usize.wrap(properties) {
+                let after_prop_name = skip_string(body, at) else return
+                at = after_prop_name
+                let after_value = skip_string(body, at) else return
+                at = after_value
+                if at >= body.len() { return }
+                let signed = body[at]
+                at += 1
+                if signed != 0 {
+                    let after_sig = skip_string(body, at) else return
+                    at = after_sig
+                }
+            }
+        }
+        if actions & 2 != 0 {
+            if at >= body.len() { return }
+            let present = body[at]
+            at += 1
+            if present != 0 {
+                if at + 24 > body.len() { return }
+                at += 24
+                let after_key = skip_byte_array(body, at) else return
+                at = after_key
+                let after_sig = skip_byte_array(body, at) else return
+                at = after_sig
+            }
+        }
+        if actions & 4 != 0 {
+            var mode = 0i32
+            let after_mode = read_varint(body, at, mut mode) else return
+            at = after_mode
+        }
+        if actions & 8 != 0 {
+            if at >= body.len() { return }
+            if is_own { state.listed = body[at] != 0 }
+            at += 1
+        }
+        if actions & 16 != 0 {
+            var latency = 0i32
+            let after_latency = read_varint(body, at, mut latency) else return
+            if is_own { state.latency = latency }
+            at = after_latency
+        }
+        if actions & 32 != 0 {
+            let start = at
+            if at >= body.len() { return }
+            let present = body[at]
+            at += 1
+            if present != 0 {
+                match decode_any(body, mut at) {
+                    ok(_) => {},
+                    err(_) => return,
+                }
+            }
+            if not nick.is_empty() {
+                changed.extend(body[copied..start].copy())
+                changed.push(1)
+                changed.extend(to_bytes(Tag.String(nick.copy())))
+                copied = at
+            } else if is_own { state.display = body[start..at].copy() }
+        }
+        if actions & 64 != 0 {
+            var order = 0i32
+            let after_order = read_varint(body, at, mut order) else return
+            if is_own { state.order = order }
+            at = after_order
+        }
+        if actions & 128 != 0 {
+            if at >= body.len() { return }
+            if is_own { state.hat = body[at] != 0 }
+            at += 1
+        }
+    }
+    if copied != 0 and at == body.len() {
+        changed.extend(body[copied..].copy())
+        replacement = changed
+    }
+}
+
+fn effect_list(buf: List<u8>, owner: i32, effect: i32, replacement: List<u8>?) -> List<u8> {
+    _ = owner
+    var out = List<u8>()
+    var at = 0usize
+    while at < buf.len() {
+        var length = 0i32
+        let start = match read_varint(buf, at, mut length) {
+            some(next) => next,
+            none => return out,
+        }
+        if length < 0 or start + usize.wrap(length) > buf.len() { return out }
+        let end = start + usize.wrap(length)
+        let body = buf[start..end].copy()
+        var entity = 0i32
+        if let first = read_varint(body, 0, mut entity) {
+            var id = 0i32
+            if read_varint(body, first, mut id) != none {
+                if id != effect {
+                    write_varint(mut out, i32.wrap(body.len()))
+                    out.extend(body)
+                }
+            }
+        }
+        at = end
+    }
+    if let value = replacement {
+        write_varint(mut out, i32.wrap(value.len()))
+        out.extend(value.copy())
+    }
+    return out
+}
+
+// Converts a stack from OPTIONAL_UNTRUSTED_STREAM_CODEC (each added component's value
+// length-prefixed) to OPTIONAL_STREAM_CODEC (the same values without the length prefix),
+// which clientbound slot packets decode.
+fn trusted_stack(input: List<u8>) -> List<u8>? {
+    var at = 0usize
+    var count = 0i32
+    let after_count = read_varint(input, at, mut count) else return none
+    at = after_count
+    var out = List<u8>()
+    write_varint(mut out, count)
+    if count <= 0 {
+        if at != input.len() { return none }
+        return some(out)
+    }
+    if at >= input.len() { return none }
+    var item = 0i32
+    let after_item = read_varint(input, at, mut item) else return none
+    at = after_item
+    write_varint(mut out, item)
+    var added = 0i32
+    let after_added = read_varint(input, at, mut added) else return none
+    at = after_added
+    var removed = 0i32
+    let after_removed = read_varint(input, at, mut removed) else return none
+    at = after_removed
+    if added < 0 or added > 1024 or removed < 0 or removed > 1024 { return none }
+    write_varint(mut out, added)
+    write_varint(mut out, removed)
+    for _ in 0..usize.wrap(added) {
+        var kind = 0i32
+        let after_kind = read_varint(input, at, mut kind) else return none
+        at = after_kind
+        write_varint(mut out, kind)
+        var size = 0i32
+        let after_size = read_varint(input, at, mut size) else return none
+        at = after_size
+        if size < 0 or at + usize.wrap(size) > input.len() { return none }
+        let end = at + usize.wrap(size)
+        out.extend(input[at..end].copy())
+        at = end
+    }
+    for _ in 0..usize.wrap(removed) {
+        var kind = 0i32
+        let after_kind = read_varint(input, at, mut kind) else return none
+        at = after_kind
+        write_varint(mut out, kind)
+    }
+    if at != input.len() { return none }
+    return some(out)
+}
+
+// Serverbound container_click: container id varint, state id varint, ... Rewrite the state
+// id for the player's inventory (container 0) so Calcite forces a full authoritative resync
+// to the acting client after processing the click.
+fn click_for_resync(body: List<u8>) -> List<u8>? {
+    var container = 0i32
+    let after_container = read_varint(body, 0, mut container) else return none
+    if container != 0 { return none }
+    var state_id = 0i32
+    let after_state = read_varint(body, after_container, mut state_id) else return none
+    var out = body[0..after_container].copy()
+    write_varint(mut out, state_id + 1)
+    out.extend(body[after_state..].copy())
+    return some(out)
+}
+
+fn apply_creative_slot(state: mut PacketState, body: List<u8>) {
+    // Serverbound set_creative_mode_slot: slot i16, then the stack in the untrusted optional
+    // stream format (length-prefixed component values). Negative slots drop a stack and leave
+    // the inventory itself unchanged.
+    state.creative_packets += 1
+    if body.len() < 3 { return }
+    if body[0] >= 0x80 { return }
+    let slot = (i32(body[0]) << 8) | i32(body[1])
+    // Calcite applies creative slots 1..45 to the inventory; slot 0 is the crafting result.
+    if slot < 1 or slot > 45 { return }
+    let stack = trusted_stack(body[2..].copy()) else return
+    var record = List<u8>()
+    write_varint(mut record, 0)
+    write_varint(mut record, 0)
+    record.push(body[0])
+    record.push(body[1])
+    record.extend(stack)
+    append_inventory(mut state, 1, record)
+    state.creative_seen += 1
+}
+
+fn apply_packet(state: mut PacketState, index: u64, body: List<u8>) {
+    if index == I_LOGIN {
+        let parsed = parse_login(body) else return
+        var fresh = PacketState()
+        fresh.entity = parsed.0
+        fresh.spawn = parsed.1
+        fresh.display = [0]
+        state = fresh
+        return
+    }
+    if index == I_CHAT_SESSION {
+        if valid_chat_session(body) { state.chat = body.copy() }
+        return
+    }
+    if index == I_CLIENT_CONTAINER_CLOSE {
+        state.screen = false
+        return
+    }
+    if index == I_RESPAWN {
+        if body.len() < 3 { return }
+        let bounds = spawn_ends(body, 0) else return
+        if bounds.3 != body.len() - 1 { return }
+        state.spawn = body[0..bounds.3].copy()
+        state.effects = []
+        state.post = []
+        state.inventory = []
+        state.cursor = []
+        state.inventory_ok = true
+        state.health = []
+        state.experience = []
+        state.ride = 0
+        state.screen = false
+        return
+    }
+    if index == I_ABILITIES { state.abilities = body.copy(); return }
+    if index == I_HELD { state.held = body.copy(); return }
+    if index == I_DIFFICULTY { state.difficulty = body.copy(); return }
+    if index == I_SPAWN { state.spawn_pos = body.copy(); return }
+    if index == I_HEALTH { state.health = body.copy(); return }
+    if index == I_EXPERIENCE { state.experience = body.copy(); return }
+    if index == I_POST_EFFECTS { state.post = body.copy(); return }
+    if index == I_CURSOR { state.cursor = body.copy(); return }
+    if index == I_CONTENT {
+        var container = 0i32
+        if read_varint(body, 0, mut container) == none { return }
+        if container == 0 {
+            let record = encoded_record(0, body)
+            state.inventory = []
+            state.cursor = []
+            state.inventory_ok = record.len() <= MAX_INVENTORY_CACHE
+            if state.inventory_ok { state.inventory = record }
+        }
+        return
+    }
+    if index == I_SLOT {
+        var container = 0i32
+        if read_varint(body, 0, mut container) == none { return }
+        if container == 0 { append_inventory(mut state, 1, body) }
+        return
+    }
+    if index == I_PLAYER_INVENTORY {
+        append_inventory(mut state, 2, body)
+        return
+    }
+    if index == I_ADD_EFFECT {
+        if state.entity == 0 { return }
+        var entity = 0i32
+        let next = read_varint(body, 0, mut entity) else return
+        if entity != state.entity { return }
+        var effect = 0i32
+        if read_varint(body, next, mut effect) == none { return }
+        if state.effects.len() + body.len() > MAX_EFFECT_CACHE {
+            state.effects = []
+            return
+        }
+        state.effects = effect_list(state.effects.copy(), state.entity, effect, some(body.copy()))
+        return
+    }
+    if index == I_REMOVE_EFFECT {
+        if state.entity == 0 { return }
+        var entity = 0i32
+        let next = read_varint(body, 0, mut entity) else return
+        if entity != state.entity { return }
+        var effect = 0i32
+        if read_varint(body, next, mut effect) == none { return }
+        state.effects = effect_list(state.effects.copy(), state.entity, effect, none)
+        return
+    }
+    if index == I_ENTITY_EVENT {
+        if body.len() != 5 or state.entity == 0 { return }
+        if bytes.i32_be(body, 0) == state.entity {
+            let event = body[4]
+            if event >= 24 and event <= 28 { state.permission = body.copy() }
+        }
+        return
+    }
+    if index == I_PASSENGERS {
+        if state.entity == 0 { return }
+        var vehicle = 0i32
+        let next = read_varint(body, 0, mut vehicle) else return
+        var count = 0i32
+        let start = read_varint(body, next, mut count) else return
+        var at = start
+        var found = false
+        if count > 0 {
+            for _ in 0..usize.wrap(count) {
+                var passenger = 0i32
+                let after = read_varint(body, at, mut passenger) else break
+                at = after
+                if passenger == state.entity { found = true }
+            }
+        }
+        if found { state.ride = vehicle } else if state.ride == vehicle { state.ride = 0 }
+        return
+    }
+    if index == I_OPEN_SCREEN {
+        var container = 0i32
+        if read_varint(body, 0, mut container) == none { return }
+        if container != 0 { state.screen = true }
+        return
+    }
+    if index == I_CONTAINER_CLOSE {
+        var container = 0i32
+        if read_varint(body, 0, mut container) == none { return }
+        if container != 0 { state.screen = false }
+        return
+    }
+}
+
+fn read_skin(raw: List<u8>) -> (String, String) {
+    let ok(tag) = from_bytes(raw) else return (String(), String())
+    let Tag.Compound(m) = tag else return (String(), String())
+    let Tag.String(value) = m.find("value") else return (String(), String())
+    var signature = String()
+    if let Tag.String(sig) = m.find("signature") { signature = sig.copy() }
+    return (value.copy(), signature)
+}
+
+fn current_skin(ctx: RegionCtx, p: Player) -> (String, String) ! AbiError {
+    return read_skin(try ctx.player_skin(p))
+}
+
+fn player_info_remove(id: Uuid) -> List<u8> {
+    var out = List<u8>()
+    write_varint(mut out, 1)
+    write_uuid(mut out, id)
+    return out
+}
+
+fn player_info_update(id: Uuid, name: String, value: String, signature: String, mode: u32, chat: List<u8>, display: List<u8>, hat: bool, listed: bool, latency: i32, order: i32) -> List<u8> {
+    // ADD_PLAYER, optional INITIALIZE_CHAT, UPDATE_GAME_MODE, UPDATE_LISTED,
+    // UPDATE_LATENCY, UPDATE_DISPLAY_NAME, UPDATE_LIST_ORDER and UPDATE_HAT.
+    var actions: u8 = 1 | 4 | 8 | 16 | 32 | 64 | 128
+    if not chat.is_empty() { actions |= 2 }
+    var out: List<u8> = [actions]
+    write_varint(mut out, 1)
+    write_uuid(mut out, id)
+    write_string(mut out, name)
+    if value.is_empty() {
+        write_varint(mut out, 0)
+    } else {
+        write_varint(mut out, 1)
+        write_string(mut out, String("textures"))
+        write_string(mut out, value)
+        if signature.is_empty() {
+            out.push(0)
+        } else {
+            out.push(1)
+            write_string(mut out, signature)
+        }
+    }
+    if not chat.is_empty() {
+        out.push(1)
+        out.extend(chat.copy())
+    }
+    write_varint(mut out, i32.wrap(mode))
+    out.push(if listed { 1u8 } else { 0u8 })
+    write_varint(mut out, latency)
+    if display.is_empty() {
+        out.push(0)
+    } else {
+        out.extend(display.copy())
+    }
+    write_varint(mut out, order)
+    out.push(if hat { 1u8 } else { 0u8 })
+    return out
+}
+
+fn game_mode_event(mode: u32) -> List<u8> {
+    var out: List<u8> = [3u8]
+    let param: f32 = if mode == 1 { 1.0f32 } else if mode == 2 { 2.0f32 } else if mode == 3 { 3.0f32 } else { 0.0f32 }
+    bytes.put_f32_be(mut out, param)
+    return out
+}
+
+fn player_position(x: f64, y: f64, z: f64, yaw: f32, pitch: f32) -> List<u8> {
+    // High but valid id that a long IPv4 play session will not reach before a teleport.
+    let teleport_id: i32 = 2147483000
+    var out = List<u8>()
+    write_varint(mut out, teleport_id)
+    bytes.put_f64_be(mut out, x)
+    bytes.put_f64_be(mut out, y)
+    bytes.put_f64_be(mut out, z)
+    bytes.put_f64_be(mut out, 0.0)
+    bytes.put_f64_be(mut out, 0.0)
+    bytes.put_f64_be(mut out, 0.0)
+    bytes.put_f32_be(mut out, yaw)
+    bytes.put_f32_be(mut out, pitch)
+    bytes.put_i32_be(mut out, 0)
+    return out
+}
+
+fn state_ready(state: PacketState) -> bool {
+    if state.entity == 0 or state.spawn.is_empty() { return false }
+    let bounds = spawn_ends(state.spawn, 0) else return false
+    if bounds.3 != state.spawn.len() { return false }
+    if state.abilities.is_empty() or state.held.is_empty() or state.health.is_empty() or state.experience.is_empty() { return false }
+    if state.inventory.is_empty() or not state.inventory_ok { return false }
+    return true
+}
+
+fn state_issue(state: PacketState) -> String {
+    if state.screen { return String("Close open menus before refreshing.") }
+    if state.ride != 0 { return String("Dismount before refreshing.") }
+    if state.health.len() >= 4 and bytes.f32_be(state.health, 0) <= 0.0f32 { return String("Cannot refresh while dead.") }
+    return String()
+}
+
+fn send_records(ctx: RegionCtx, conn: Connection, buf: List<u8>, id0: u32, id1: u32, id2: u32) ! AbiError {
+    var at = 0usize
+    while at < buf.len() {
+        let kind = buf[at]
+        at += 1
+        var length = 0i32
+        let start = match read_varint(buf, at, mut length) {
+            some(next) => next,
+            none => return,
+        }
+        if length < 0 or start + usize.wrap(length) > buf.len() { return }
+        let body = buf[start..start + usize.wrap(length)].copy()
+        at = start + usize.wrap(length)
+        let packet = if kind == 0 { id0 } else if kind == 1 { id1 } else { id2 }
+        try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, packet, body)
+    }
+}
+
+fn send_effects(ctx: RegionCtx, conn: Connection, buf: List<u8>) ! AbiError {
+    var at = 0usize
+    while at < buf.len() {
+        var length = 0i32
+        let start = match read_varint(buf, at, mut length) {
+            some(next) => next,
+            none => return,
+        }
+        if length < 0 or start + usize.wrap(length) > buf.len() { return }
+        let body = buf[start..start + usize.wrap(length)].copy()
+        at = start + usize.wrap(length)
+        try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_UPDATE_MOB_EFFECT, body)
+    }
+}
+
+/// Sends the same-dimension respawn and state replay. Returns whether it handled
+/// the request, and the notice to send to the target when it did.
+pub fn packet_refresh(ctx: RegionCtx, p: Player) -> (bool, String) ! AbiError {
+    let conn = try ctx.player_connection(p)
+    let raw = try ctx.connection_state_read(conn)
+    let state = decode_state(raw)
+    if not state_ready(state) {
+        try ctx.log(LOG_LEVEL_WARN, "raw skin refresh unavailable: entity={state.entity} spawn={state.spawn.len()} abilities={state.abilities.len()} held={state.held.len()} health={state.health.len()} experience={state.experience.len()} inventory={state.inventory.len()} inventory_ok={state.inventory_ok}")
+        return (false, String())
+    }
+    let mode = try ctx.player_game_mode(p)
+    if mode == 3 { return (true, String("Skin refresh is not available in spectator mode.")) }
+    let issue = state_issue(state)
+    if not issue.is_empty() { return (true, issue) }
+    let active = try Active.of(ctx, p)
+    let snapshot = try current_skin(ctx, p)
+    // Creative Q/Ctrl-Q drops do not produce creative slot edits. Check the
+    // server inventory before respawning; never write the replay back to it.
+    let inv = try ctx.player_inventory(p)
+    var empty = List<u8>()
+    for slot in 0u32..41u32 {
+        if (try ctx.inventory_get(inv, slot)).is_empty() { empty.push(u8.wrap(slot)) }
+    }
+    let loc = try ctx.player_location(p)
+    let id = try ctx.player_uuid(p)
+    let name = try ctx.player_name(p)
+    // An applied layer is known immediately; after a reset use Calcite's visible profile skin.
+    let (value, signature) = if active.managed and not active.layer.is_empty() { read_skin(active.layer.copy()) } else { snapshot }
+    let current_spawn = match patch_spawn_mode(state.spawn, i32.wrap(mode)) {
+        some(s) => s,
+        none => return (false, String()),
+    }
+    // Close any client-only screen (the creative inventory screen is local to the client)
+    // before respawn, so its old inventory listener cannot re-send stale stacks.
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_CONTAINER_CLOSE, [0u8])
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_PLAYER_INFO_REMOVE, player_info_remove(id))
+    var display = state.display.copy()
+    for row in state.aliases {
+        if row.starts_with("{id.most}:{id.least}:") {
+            display = [1u8]
+            display.extend(to_bytes(Tag.String(row.split(":")[2].copy())))
+        }
+    }
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_PLAYER_INFO_UPDATE, player_info_update(id, name, value, signature, mode, state.chat, display, state.hat, state.listed, state.latency, state.order))
+    var respawn = current_spawn
+    respawn.push(3u8)
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_RESPAWN, respawn)
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_PLAYER_POSITION, player_position(loc.x, loc.y, loc.z, loc.yaw, loc.pitch))
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_GAME_EVENT, game_mode_event(mode))
+    let selected = try ctx.player_selected_slot(p)
+    var held = List<u8>()
+    write_varint(mut held, i32.wrap(selected))
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_HELD_SLOT, held)
+    if not state.abilities.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_PLAYER_ABILITIES, state.abilities.copy()) }
+    if not state.difficulty.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_CHANGE_DIFFICULTY, state.difficulty.copy()) }
+    if not state.spawn_pos.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_DEFAULT_SPAWN, state.spawn_pos.copy()) }
+    if not state.health.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_HEALTH, state.health.copy()) }
+    if not state.experience.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_EXPERIENCE, state.experience.copy()) }
+    try send_records(ctx, conn, state.inventory.copy(), CB_CONTAINER_SET_CONTENT, CB_CONTAINER_SET_SLOT, CB_SET_PLAYER_INVENTORY)
+    for slot in empty {
+        try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_PLAYER_INVENTORY, [slot, 0u8])
+    }
+    if not state.cursor.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_SET_CURSOR_ITEM, state.cursor.copy()) }
+    try send_effects(ctx, conn, state.effects.copy())
+    if not state.post.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_POST_EFFECTS, state.post.copy()) }
+    if not state.permission.is_empty() { try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_ENTITY_EVENT, state.permission.copy()) }
+    // LEVEL_CHUNKS_LOAD_START, param 0.0f32.
+    try ctx.packet_send(conn, PROTOCOL_STATE_PLAY, CB_GAME_EVENT, [13u8, 0u8, 0u8, 0u8, 0u8])
+    return (true, String("Skin view refreshed."))
+}

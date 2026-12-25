@@ -1,0 +1,39 @@
+import calcite.kit.{IoResult}
+import std.json.{Json, pretty}
+import provider
+import presets
+
+fn response(body: String) -> IoResult {
+    return IoResult { ok: true, status: 200, data: body.to_bytes() }
+}
+
+fn main() {
+    let id = String("069a79f444e94726a5befca90e38aaf5")
+    let (uuid, _, name) = provider.decode(response("\{\"id\":\"{id}\",\"name\":\"Notch\"\}"), "Mojang")!
+    assert(uuid == id and name == "Notch")
+    assert(provider.first(id, "", "", true).url == provider.profile(id).url)
+    assert(not provider.url_ok("https://img.example.org@evil.example/file.png", ["img.example.org"]))
+    assert(not provider.url_ok("https://img.example.org.evil.example/file.png", ["img.example.org"]))
+    let url = String("https://img.example.org/a.png?x=3")
+    assert(provider.url_ok(url, ["img.example.org"]))
+    let req = provider.first(url, "slim", "test-token", true)
+    assert(req.method == "POST" and req.headers.len() == 3)
+    assert(not String.from_utf8(req.body)!.contains("test-token"))
+    assert(presets.names().join(",") == "steve,alex,notch,feinberg,tubbo_,technoblade")
+    assert(presets.get("skinsrestorer") == none)
+    for key in presets.names() {
+        let (v, s) = presets.get(key)!
+        assert(not provider.texture_url(v).is_empty())
+        var prop = LinkedMap<String, Json>()
+        prop.insert("name", Json.Str("textures"))
+        prop.insert("value", Json.Str(v.copy()))
+        prop.insert("signature", Json.Str(s.copy()))
+        let json = pretty(Json.Object(prop), 0)
+        let mojang = response("\{\"name\":\"Notch\",\"properties\":[{json}]\}")
+        let mineskin = response("\{\"skin\":\{\"texture\":\{\"data\":{json}\}\}\}")
+        assert(provider.decode(mojang, "SessionServer")! == (v.copy(), s.copy(), String("Notch")))
+        assert(provider.decode(mineskin, "MineSkin")! == (v, s, String()))
+    }
+    let err(_) = provider.decode(response("\{\}"), "MineSkin") else panic("accepted missing textures")
+    let err(_) = provider.decode(IoResult { ok: true, status: 429 }, "Mojang") else panic("accepted a rate limit")
+}

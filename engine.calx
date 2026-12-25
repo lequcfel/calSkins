@@ -1,0 +1,545 @@
+module engine
+
+import calcite.{AbiError, AsyncOp, DATA_OWNER_GLOBAL, GlobalCtx, LIFETIME_SESSION, Location, LOG_LEVEL_INFO, Player, RegionCtx, STATUS_BAD_LAYOUT, World}
+import calcite.attrs.{nbt, task}
+import calcite.kit.{FileOp, Nbt, TaskOn, Text, file, from_bytes, http, result, tell, to_bytes}
+import std.nbt.{Tag}
+import std.uuid.{Uuid}
+import model.{Active, CACHE_LIMIT, Index, Nickname, Overrides, Settings, Skin, Wardrobe, display_key, image_key, label, lookup, prepend, settings, store}
+import messages
+import presets
+import model.{check}
+import provider
+import menu
+import packets
+
+pub const CALLBACK: u32 = 15127
+
+// Each operation owns its context, including the original sender. An older
+// completion cannot overwrite a more recent selection or a cleared skin.
+@nbt
+pub struct Job {
+    pub sender: u64 = 0
+    pub target: u64 = 0
+    pub action: String = ""
+    pub key: String = ""
+    pub input: String = ""
+    pub variant: String = ""
+    pub stage: String = ""
+    pub account: String = ""
+    pub name: String = ""
+}
+
+impl Job {
+    pub fn bytes(self) -> List<u8> { return to_bytes(self.to_nbt()) }
+    pub fn read(data: List<u8>) -> Job ! AbiError {
+        let ok(j) = Job.from_nbt(try from_bytes(data)) else fail AbiError { code: STATUS_BAD_LAYOUT }
+        return j
+    }
+}
+
+@nbt
+struct RefreshJob {
+    pub target: u64 = 0
+    pub sender: u64 = 0
+    pub world: u64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub stage: i32 = 0
+    pub attempts: i32 = 0
+    pub allow_fallback: bool = true
+    pub quiet: bool = false
+    pub primed: bool = false
+}
+
+impl RefreshJob {
+    pub fn bytes(self) -> List<u8> { return to_bytes(self.to_nbt()) }
+    pub fn read(data: List<u8>) -> RefreshJob ! AbiError {
+        let ok(j) = RefreshJob.from_nbt(try from_bytes(data)) else fail AbiError { code: STATUS_BAD_LAYOUT }
+        return j
+    }
+}
+
+pub fn request_refresh(ctx: GlobalCtx, target: u64, sender: u64) ! AbiError {
+    let r = RefreshJob { target, sender }
+    _ = try RefreshView.after(ctx, TaskOn.Player(Player { raw: target }), 1, 0, r.bytes())
+}
+
+pub fn auto_refresh(ctx: GlobalCtx, target: u64, sender: u64, quiet: bool) ! AbiError {
+    let r = RefreshJob { target, sender, allow_fallback: false, quiet }
+    _ = try RefreshView.after(ctx, TaskOn.Player(Player { raw: target }), 1, 0, r.bytes())
+}
+
+// Joining players are still loading terrain on the first tick. Give the client time to
+// finish joining before the same-dimension respawn, or the refresh can be lost in the join.
+fn join_refresh(ctx: GlobalCtx, target: u64, sender: u64) ! AbiError {
+    let r = RefreshJob { target, sender, allow_fallback: false, quiet: true }
+    _ = try RefreshView.after(ctx, TaskOn.Player(Player { raw: target }), 40, 0, r.bytes())
+}
+
+// Calcite sends the authoritative inventory when a survival player's item lore layer changes.
+// Use a non-matching dummy row so the next tick resyncs the captured inventory after
+// client-predicted clicks, drops or slot moves, then clear the layer.
+fn update_resync_lore(ctx: RegionCtx, p: Player, enable: bool) -> bool {
+    if not enable {
+        return match ctx.player_item_lore(p, []) {
+            ok => true,
+            err(_) => false,
+        }
+    }
+    var rows = LinkedMap<String, Tag>()
+    rows.insert("calskins:refresh", Tag.List([Tag.String("")]))
+    return match ctx.player_item_lore(p, to_bytes(Tag.Compound(rows))) {
+        ok => true,
+        err(_) => false,
+    }
+}
+
+fn choose_refresh_world(ctx: RegionCtx, p: Player, here: String) -> World? ! AbiError {
+    var names = List<String>()
+    if here == "minecraft:overworld" {
+        // Prefer a dimension whose entry advancement the player already has.
+        var nether_done = false
+        if let ok(v) = ctx.player_advancement_done(p, "minecraft:story/enter_the_nether") { nether_done = v }
+        var end_done = false
+        if let ok(v) = ctx.player_advancement_done(p, "minecraft:end/root") { end_done = v }
+        if nether_done { names.push("minecraft:the_nether") }
+        if end_done { names.push("minecraft:the_end") }
+        names.push("minecraft:the_nether")
+        names.push("minecraft:the_end")
+    } else if here == "minecraft:the_nether" {
+        names.push("minecraft:the_end")
+        names.push("minecraft:overworld")
+    } else if here == "minecraft:the_end" {
+        names.push("minecraft:the_nether")
+        names.push("minecraft:overworld")
+    } else {
+        names.push("minecraft:overworld")
+        names.push("minecraft:the_nether")
+        names.push("minecraft:the_end")
+    }
+    for name in names {
+        if name == here { continue }
+        if let ok(w) = ctx.world_by_name(name) { return some(w) }
+    }
+    return none
+}
+
+fn refresh_spot(name: String, at: Location) -> (f64, f64, f64) {
+    if name == "minecraft:the_nether" {
+        return (at.x, if at.y >= 130.0 and at.y <= 245.0 { at.y } else { 200.0 }, at.z)
+    }
+    if name == "minecraft:the_end" {
+        return (at.x, if at.y >= 100.0 and at.y <= 245.0 { at.y } else { 200.0 }, at.z)
+    }
+    if name == "minecraft:overworld" {
+        return (at.x, if at.y >= 100.0 and at.y <= 300.0 { at.y } else { 300.0 }, at.z)
+    }
+    return (at.x, at.y, at.z)
+}
+
+fn refresh_notice(ctx: RegionCtx, p: Player, key: String, vars: List<(String, String)>) ! AbiError {
+    let cfg = try settings(ctx)
+    try tell(ctx, p, Text.parse(messages.full(cfg, key, vars)))
+}
+
+fn packet_notice_key(notice: String) -> String {
+    if notice == "Close open menus before refreshing." { return String("refresh_close_menu") }
+    if notice == "Dismount before refreshing." { return String("refresh_dismount") }
+    if notice == "Cannot refresh while dead." { return String("refresh_dead") }
+    if notice == "Skin refresh is not available in spectator mode." { return String("refresh_spectator") }
+    if notice == "Skin view refreshed." { return String("refresh_done") }
+    return String("refresh_notice")
+}
+
+@task
+fn refresh_view(ctx: RegionCtx, data: List<u8>) ! AbiError {
+    let j = try RefreshJob.read(data)
+    let p = Player { raw: j.target }
+    if not (try ctx.player_online(p)) { return }
+    if j.stage == 0 {
+        if (try settings(ctx)).packet_refresh {
+            let mode = try ctx.player_game_mode(p)
+            // In survival, prime Calcite's authoritative inventory resync one tick before
+            // replaying, so client-predicted slot changes (ghost items, moved slots) are gone.
+            if mode != 1 and not j.primed and update_resync_lore(ctx, p, true) {
+                var next = j
+                next.primed = true
+                _ = try RefreshView.after(ctx, TaskOn.Player(p), 2, 0, next.bytes())
+                return
+            }
+            let (handled, notice) = try packets.packet_refresh(ctx, p)
+            if handled {
+                if not notice.is_empty() and not j.quiet { try refresh_notice(ctx, p, packet_notice_key(notice.copy()), [messages.pair("message", notice)]) }
+                if j.primed { _ = update_resync_lore(ctx, p, false) }
+                return
+            }
+            if j.primed { _ = update_resync_lore(ctx, p, false) }
+            if not j.allow_fallback { return }
+        }
+        let here = try ctx.player_location(p)
+        let here_name = try ctx.world_name(World { raw: here.world })
+        let target = try choose_refresh_world(ctx, p, here_name)
+        let destination = match target {
+            some(w) => w,
+            none => {
+                try refresh_notice(ctx, p, String("refresh_no_dimension"), [])
+                return
+            },
+        }
+        let dest_name = try ctx.world_name(destination)
+        let (dx, dy, dz) = refresh_spot(dest_name, here)
+        var next = RefreshJob { target: j.target, sender: j.sender, world: here.world, x: here.x, y: here.y, z: here.z, yaw: here.yaw, pitch: here.pitch, stage: 1 }
+        if let err(e) = ctx.player_teleport(p, Location { world: destination.raw, x: dx, y: dy, z: dz, yaw: here.yaw, pitch: here.pitch }) {
+            try refresh_notice(ctx, p, String("refresh_teleport_failed"), [messages.pair("error", e.name())])
+            return
+        }
+        next.attempts = 0
+        _ = try RefreshView.after(ctx, TaskOn.Player(p), 1, 0, next.bytes())
+        return
+    }
+    if j.stage == 1 {
+        // A cross-dimension teleport can wait for destination chunks. Follow the
+        // handoff instead of mistaking a pending move for a cancelled one.
+        let now = try ctx.player_location(p)
+        if now.world == j.world {
+            if j.attempts < 60 {
+                var next = j
+                next.attempts += 1
+                _ = try RefreshView.after(ctx, TaskOn.Player(p), 1, 0, next.bytes())
+                return
+            }
+            try refresh_notice(ctx, p, String("refresh_cancelled"), [])
+            return
+        }
+        var next = j
+        next.stage = 2
+        next.attempts = 0
+        if j.sender != j.target { try refresh_notice(ctx, p, String("refresh_progress"), []) }
+        try ctx.player_teleport(p, Location { world: j.world, x: j.x, y: j.y, z: j.z, yaw: j.yaw, pitch: j.pitch })
+        _ = try RefreshView.after(ctx, TaskOn.Player(p), 1, 0, next.bytes())
+        return
+    }
+    let now = try ctx.player_location(p)
+    if now.world == j.world {
+        try refresh_notice(ctx, p, String("refresh_done"), [])
+        return
+    }
+    if j.attempts < 100 {
+        var next = j
+        next.attempts += 1
+        // Wait for a pending handoff before retrying a blocked return move.
+        if j.attempts == 40 or j.attempts == 70 {
+            match ctx.player_teleport(p, Location { world: j.world, x: j.x, y: j.y, z: j.z, yaw: j.yaw, pitch: j.pitch }) {
+                ok => {},
+                err(_) => {},
+            }
+        }
+        _ = try RefreshView.after(ctx, TaskOn.Player(p), 1, 0, next.bytes())
+        return
+    }
+    try refresh_notice(ctx, p, String("refresh_return_failed"), [])
+}
+
+pub fn send(ctx: GlobalCtx, who: u64, message: String) ! AbiError {
+    if message.is_empty() { return }
+    let cfg = try settings(ctx)
+    let text = messages.with_prefix(cfg, message)
+    if who == 0 { try ctx.log(LOG_LEVEL_INFO, text); return }
+    let p = Player { raw: who }
+    if let ok(true) = ctx.player_online(p) {
+        _ = try Deliver.after(ctx, TaskOn.Player(p), 1, 0, (Job { target: who, input: text }).bytes())
+    }
+}
+
+pub fn local(ctx: GlobalCtx, job: Job) ! AbiError {
+    _ = try Deliver.after(ctx, TaskOn.Player(Player { raw: job.target }), 1, 0, job.bytes())
+}
+
+@task
+fn deliver(ctx: RegionCtx, data: List<u8>) ! AbiError {
+    let j = try Job.read(data)
+    let p = Player { raw: j.target }
+    let cfg = try settings(ctx)
+    if j.action == "nickname" {
+        let source = Player { raw: j.sender }
+        if let ok(id) = ctx.player_uuid(source) {
+            try packets.alias(ctx, p, id, (try Nickname.of(ctx, source)).value)
+        }
+        return
+    }
+    if j.action == "gui" { try menu.open_menu(ctx, p); return }
+    if j.action == "refresh" { try menu.refresh(ctx, p); return }
+    if j.action == "skull" {
+        let s = try lookup(ctx, j.key) else return
+        let inv = try ctx.player_inventory(p)
+        let shown = if s.display.is_empty() { label(j.key.copy()) } else { s.display.copy() }
+        let name_markup = messages.render(cfg, "menu_head", [messages.pair("skin", shown.copy())])
+        var slot: u32 = 0
+        while slot < 36 {
+            if (try ctx.inventory_get(inv, slot)).is_empty() {
+                try ctx.inventory_set(inv, slot, try menu.head(ctx, j.key, s.value, s.signature, name_markup))
+                try tell(ctx, p, Text.parse(messages.full(cfg, "skull_received", [messages.pair("skin", shown)])))
+                return
+            }
+            slot += 1
+        }
+        try tell(ctx, p, Text.parse(messages.full(cfg, "skull_inventory_full", [])))
+        return
+    }
+    try tell(ctx, p, Text.parse(j.input))
+}
+
+pub fn permitted(ctx: GlobalCtx, who: u64, node: String) -> bool ! AbiError {
+    if who == 0 { return true }
+    return try check(ctx, Player { raw: who }, node)
+}
+
+pub fn key_for(ctx: GlobalCtx, input: String, variant: String) -> String ! AbiError {
+    if provider.is_url(input) { return image_key(input, variant) }
+    if let uuid = Uuid.parse(input) { return "player:{uuid.simple()}" }
+    if not provider.valid_name(input) { return String() }
+    let key = input.to_lower_root()
+    if presets.get(key) != none { return key }
+    if (try lookup(ctx, "custom:{key}")) != none { return "custom:{key}" }
+    return "player:{key}"
+}
+
+pub fn allowed(ctx: GlobalCtx, who: u64, key: String, cfg: Settings) -> bool ! AbiError {
+    if key.is_empty() { return true }
+    let name = if key.starts_with("url:") { String("url") } else { label(key) }
+    if cfg.per_skin_permissions and not (try permitted(ctx, who, "skin.{name}")) { return false }
+    for item in cfg.disabled_skins {
+        if item.to_lower_root() == name { return try permitted(ctx, who, "bypassdisabled") }
+    }
+    return true
+}
+
+pub fn toggle(ctx: GlobalCtx, p: Player, key: String, cfg: Settings) -> String ! AbiError {
+    var w = try Wardrobe.of(ctx, p)
+    if key.is_empty() { return messages.render(cfg, "toggle_no_skin", []) }
+    var keep = List<String>()
+    for k in w.favourites { if k != key { keep.push(k.copy()) } }
+    let removed = keep.len() != w.favourites.len()
+    if not removed {
+        if (try lookup(ctx, key)) == none { return messages.render(cfg, "toggle_unknown_skin", []) }
+        if keep.len() >= usize.wrap(cfg.max_favourites.max(0).min(256)) { return messages.render(cfg, "toggle_full", []) }
+        keep = prepend(key, keep, cfg.max_favourites)
+    }
+    w.favourites = keep
+    try w.put(ctx, p)
+    let shown = try display_key(ctx, key.copy())
+    if removed { return messages.render(cfg, "favourite_removed", [messages.pair("skin", shown)]) }
+    return messages.render(cfg, "favourite_added", [messages.pair("skin", shown)])
+}
+
+fn finish(ctx: GlobalCtx, j: Job, skin: Skin, cfg: Settings) -> String ! AbiError {
+    if j.action == "skull" {
+        try local(ctx, j)
+        if j.sender != j.target { return messages.render(cfg, "skull_queued", [messages.pair("player", try ctx.player_name(Player { raw: j.target }))]) }
+        return String()
+    }
+    let p = Player { raw: j.target }
+    var w = try Wardrobe.of(ctx, p)
+    if j.action == "undo" {
+        if w.history.is_empty() or w.history[0] != j.key { return messages.render(cfg, "history_changed", []) }
+        w.history = w.history[1..].copy()
+    } else if j.action != "join" and j.action != "apply" and w.current != j.key and not w.current.is_empty() {
+        w.history = prepend(w.current, w.history, cfg.max_history)
+    }
+    let name = try ctx.player_name(p)
+    var message = messages.render(cfg, "cleared", [messages.pair("player", name.copy())])
+    var active = try Active.of(ctx, p)
+    if j.key.is_empty() {
+        try ctx.player_reset_skin(p)
+        active.layer = []
+    } else {
+        active.layer = skin.property()
+        try ctx.player_set_skin(p, active.layer.copy())
+        message = messages.render(cfg, "applied", [messages.pair("skin", skin.display.copy()), messages.pair("player", name.copy())])
+    }
+    active.managed = true
+    try active.put(ctx, p)
+    if j.action != "join" and j.action != "apply" {
+        w.current = j.key.copy()
+        w.cleared = j.key.is_empty()
+        try w.put(ctx, p)
+    }
+    if j.action == "join" {
+        // A stale cached texture applied while a lookup runs should not respawn the wearer
+        // twice; the lookup's completion schedules the one refresh.
+        if j.stage != "stale" { try join_refresh(ctx, j.target, j.sender) }
+        return String()
+    }
+    if j.target != j.sender { try send(ctx, j.target, message.copy()) }
+    try auto_refresh(ctx, j.target, j.sender, j.key.is_empty())
+    return message
+}
+
+fn remember(ctx: GlobalCtx, op: AsyncOp, j: Job) ! AbiError {
+    try ctx.data_write(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, "op-{op.raw}", j.bytes())
+    if j.target == 0 { return }
+    let p = Player { raw: j.target }
+    var a = try Active.of(ctx, p)
+    if j.action == "skull" { a.skull = op.raw } else { a.change = op.raw }
+    try a.put(ctx, p)
+}
+
+pub fn reload(ctx: GlobalCtx, who: u64) ! AbiError {
+    let op = try file(ctx, FileOp.Read, "config.toml", [], CALLBACK)
+    try remember(ctx, op, Job { sender: who, action: "reload" })
+}
+
+fn delay(ctx: GlobalCtx, j: Job, secs: i32) ! AbiError {
+    if j.sender == 0 or j.action == "join" or j.action == "apply" { return }
+    let p = Player { raw: j.sender }
+    var w = try Wardrobe.of(ctx, p)
+    let until = (try ctx.server_now_millis()) + i64(secs.max(0)) * 1000
+    if j.action == "skull" { w.skull_until = until } else { w.skin_until = until }
+    try w.put(ctx, p)
+}
+
+pub fn run(ctx: GlobalCtx, request: Job, cfg: Settings) -> String ! AbiError {
+    var j = request.copy()
+    if j.key.starts_with("player:") and j.input.is_empty() { j.input = label(j.key) }
+    let now = try ctx.server_now_millis()
+    let skull = j.action == "skull"
+    let auto = j.action == "join" or j.action == "apply"
+    if not (try allowed(ctx, j.sender, j.key, cfg)) { return messages.render(cfg, "denied", []) }
+    let bypass = auto or (try permitted(ctx, j.sender, "bypasscooldown"))
+    if not bypass {
+        let w = try Wardrobe.of(ctx, Player { raw: j.sender })
+        let until = if skull { w.skull_until } else { w.skin_until }
+        if now < until { return messages.render(cfg, "cooldown", [messages.pair("seconds", "{(until - now + 999) / 1000}")]) }
+    }
+    var cached = try lookup(ctx, j.key)
+    if j.key.is_empty() {
+        if j.action != "clear" and j.action != "undo" and j.action != "apply" { return messages.render(cfg, "invalid_skin", []) }
+        cached = some(Skin())
+    }
+    if let s = cached {
+        if not s.input.is_empty() { j.input = s.input.copy(); j.variant = s.variant.copy() }
+        if now - s.updated < i64(cfg.uuid_cache_seconds) * 1000 { j.account = s.account.copy() }
+    }
+    let url = j.key.starts_with("url:")
+    let remote = url or j.key.starts_with("player:")
+    if url and not provider.url_ok(j.input, cfg.allowed_hosts) { return messages.render(cfg, "invalid_url", []) }
+    if url and not auto and not (try permitted(ctx, j.sender, "command.url")) { return messages.render(cfg, "denied", []) }
+    var fetch = cached == none
+    if let s = cached {
+        let unresolved_name = j.key.starts_with("player:") and not j.input.is_empty() and s.display == label(j.key) and j.action != "join" and j.action != "apply"
+        fetch = remote and (j.action == "update" or (cfg.network and not url and j.action != "apply" and (now - s.updated >= i64(cfg.cache_minutes) * 60000 or unresolved_name)))
+        // Keep the last signed texture visible if a background refresh fails.
+        if fetch and j.action == "join" {
+            var stale = j.copy()
+            stale.stage = "stale"
+            _ = try finish(ctx, stale, s, cfg)
+        }
+    }
+    if fetch {
+        if not remote or j.input.is_empty() { return messages.render(cfg, "skin_unavailable", []) }
+        if not cfg.network { return messages.render(cfg, "network_disabled", []) }
+        if not url and not provider.valid_name(j.input) and Uuid.parse(j.input) == none { return messages.render(cfg, "invalid_account", []) }
+        if cached == none and (try Index.of(ctx)).dates.len() >= CACHE_LIMIT { return messages.render(cfg, "cache_full", []) }
+    }
+    if not bypass { try delay(ctx, j, if skull { cfg.skull_cooldown } else { cfg.skin_cooldown }) }
+    if fetch {
+        j.stage = if url { String("MineSkin") } else if Uuid.parse(j.input) != none or not j.account.is_empty() { String("SessionServer") } else { String("Mojang") }
+        let req = if j.account.is_empty() { provider.first(j.input, j.variant, cfg.mineskin_api_key, cfg.mineskin_unlisted) } else { provider.profile(j.account) }
+        let ok(op) = http(ctx, req, CALLBACK) else {
+            if not bypass { try delay(ctx, j, cfg.error_cooldown) }
+            return messages.render(cfg, "http_start_failed", [])
+        }
+        try remember(ctx, op, j)
+        return messages.render(cfg, "lookup_pending", [messages.pair("skin", label(j.key))])
+    }
+    if j.target != 0 {
+        let p = Player { raw: j.target }
+        var a = try Active.of(ctx, p)
+        if skull { a.skull = 0 } else { a.change = 0 }
+        try a.put(ctx, p)
+    }
+    return try finish(ctx, j, cached!, cfg)
+}
+
+pub fn complete(ctx: GlobalCtx, op: AsyncOp) ! AbiError {
+    let r = try result(ctx, op)
+    let raw = try ctx.data_read(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, "op-{op.raw}")
+    if raw.is_empty() { return }
+    try ctx.data_remove(DATA_OWNER_GLOBAL, 0, LIFETIME_SESSION, "op-{op.raw}")
+    var j = try Job.read(raw)
+    let cfg = try settings(ctx)
+    if j.action == "reload" {
+        let text = r.text() ?? String()
+        if not r.ok or text.is_empty() or text.len() > 32000 {
+            try send(ctx, j.sender, messages.render(cfg, "reload_use_file", []))
+        } else if let ok(_) = Settings.config_from_text(text) {
+            try (Overrides { text }).put(ctx)
+            try send(ctx, j.sender, messages.render(cfg, "reload_loaded", []))
+        } else { try send(ctx, j.sender, messages.render(cfg, "reload_invalid", [])) }
+        return
+    }
+    if j.target != 0 {
+        let p = Player { raw: j.target }
+        let ok(true) = ctx.player_online(p) else return
+        var a = try Active.of(ctx, p)
+        if j.action == "skull" {
+            if a.skull != op.raw { return }
+            a.skull = 0
+        } else {
+            if a.change != op.raw { return }
+            a.change = 0
+        }
+        try a.put(ctx, p)
+    }
+    let (value, sig, profile_name) = match provider.decode(r, j.stage) {
+        ok(triple) => triple,
+        err(reason) => {
+            if j.action != "join" {
+                if j.sender != 0 {
+                    if let ok(true) = ctx.player_online(Player { raw: j.sender }) { try delay(ctx, j, cfg.error_cooldown) }
+                }
+                try send(ctx, j.sender, messages.render(cfg, "lookup_failed", [messages.pair("error", reason)]))
+            } else if let s = try lookup(ctx, j.key) {
+                // The lookup failed after a stale texture was applied; still refresh the wearer.
+                var final = j.copy()
+                final.stage = String()
+                let p = Player { raw: final.target }
+                if (try ctx.player_online(p)) { _ = try finish(ctx, final, s, cfg) }
+            }
+            return
+        },
+    }
+    if j.stage == "Mojang" {
+        j.account = value.copy()
+        if not profile_name.is_empty() { j.name = profile_name.copy() }
+        j.stage = "SessionServer"
+        let ok(next) = http(ctx, provider.profile(value), CALLBACK) else {
+            if j.action != "join" { try send(ctx, j.sender, messages.render(cfg, "session_unavailable", [])) }
+            return
+        }
+        try remember(ctx, next, j)
+        return
+    }
+    if j.name.is_empty() and not profile_name.is_empty() { j.name = profile_name.copy() }
+    let shown = if not j.name.is_empty() { j.name.copy() } else if j.key.starts_with("player:") and not j.input.is_empty() { j.input.copy() } else { label(j.key) }
+    let stored_input = if j.key.starts_with("player:") and not j.name.is_empty() { j.name.copy() } else { j.input.copy() }
+    let skin = Skin { value, signature: sig, display: shown, updated: try ctx.server_now_millis(), input: stored_input, variant: j.variant.copy(), account: j.account.copy() }
+    if not (try store(ctx, j.key, skin)) {
+        if j.action != "join" { try send(ctx, j.sender, messages.render(cfg, "cache_full", [])) }
+        return
+    }
+    try send(ctx, j.sender, try finish(ctx, j, skin, cfg))
+}
+
+pub fn current(ctx: GlobalCtx, p: Player) -> Skin ! AbiError {
+    let tag = try from_bytes(try ctx.player_skin(p))
+    let Tag.Compound(m) = tag else return Skin()
+    let Tag.String(v) = m.find("value") else return Skin()
+    var s = Skin { value: v.copy(), display: try ctx.player_name(p) }
+    if let Tag.String(sig) = m.find("signature") { s.signature = sig.copy() }
+    return s
+}
