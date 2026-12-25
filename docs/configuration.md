@@ -1,6 +1,6 @@
 # Configuration
 
-CalSkins generates `plugins/calskins/config.toml` on first load. The main file is read when the plugin loads, so restart after changing it.
+CalSkins generates `plugins/calskins/config.toml` on first load. Built-in message defaults include Calcite colors and formatting, so only `calskins.calcite` is needed on a fresh server. Configs whose messages still match older built-in plain defaults are upgraded in memory on load; messages you edited yourself are kept. The main file is read when the plugin loads, so restart after changing it.
 
 For a live edit, copy the whole edited file to `plugins/calskins/files/config.toml` and run `/cs reload`. That session override has a 32 KB limit; omitted keys use defaults. Keep both files private if you configure a MineSkin API key.
 

@@ -12,7 +12,7 @@ import presets
 import provider
 import messages.{render, pair, with_prefix, component_tag, template}
 
-@plugin(id: "calskins", name: "calSkins", version: "0.4.0", api: "1.15")
+@plugin(id: "calskins", name: "calSkins", version: "0.4.1", api: "1.15")
 pub struct CalSkins {
     settings: Settings
     wardrobe: Wardrobe
@@ -447,7 +447,7 @@ fn clicked(ctx: RegionCtx, e: Event) ! AbiError {
     let parts = choice.split(" ")
     let key = if parts.len() > 1 { parts[1].copy() } else { String() }
     let action = parts[0].copy()
-    let delay: u32 = if action == "clear" or action == "clear_both" { 3u32 } else { 1u32 }
+    let delay: u32 = if action == "clear" or action == "clear_both" or action == "set" { 3u32 } else { 1u32 }
     _ = try Process.after(ctx, TaskOn.Global, delay, 0, (Job { action, key, sender: p.raw, target: p.raw }).bytes())
 }
 

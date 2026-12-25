@@ -44,7 +44,7 @@ pub fn first(input: String, variant: String, key: String, secret: bool) -> Reque
         if not variant.is_empty() { m.insert("variant", Json.Str(variant.copy())) }
         var req = Request.post("https://api.mineskin.org/v2/generate", pretty(Json.Object(m), 0).to_bytes())
         req.headers.push(("Content-Type", "application/json"))
-        req.headers.push(("User-Agent", "Calcite-calSkins/0.4.0"))
+        req.headers.push(("User-Agent", "Calcite-calSkins/0.4.1"))
         if not key.is_empty() { req.headers.push(("Authorization", "Bearer {key}")) }
         return req
     }

@@ -270,6 +270,16 @@ pub fn click(ctx: RegionCtx, e: Event) -> String ! AbiError {
     let bound = state.rendered[usize.wrap(slot)].copy()
     if bound.is_empty() { return String() }
     if shift { return "toggle {bound}" }
-    if left { return "set {bound}" }
+    if left {
+        // Close the wardrobe before changing skin so the packet refresh is not
+        // refused while the virtual screen is still open.
+        if state.view > 0 {
+            match ctx.inventory_close_virtual(player, state.view) {
+                ok => {},
+                err(_) => {},
+            }
+        }
+        return "set {bound}"
+    }
     return String()
 }

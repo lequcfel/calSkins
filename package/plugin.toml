@@ -1,6 +1,6 @@
 id = "calskins"
 name = "calSkins"
-version = "0.4.0"
+version = "0.4.1"
 api_version = "1.15"
 capabilities = ["commands", "events", "persistence", "virtual", "world_write", "net_http", "files", "raw_packets"]
 protocol = [779]

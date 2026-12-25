@@ -2,6 +2,8 @@ import calcite.kit.{IoResult}
 import std.json.{Json, pretty}
 import provider
 import presets
+import messages
+import model.{Settings, upgrade_messages}
 
 fn response(body: String) -> IoResult {
     return IoResult { ok: true, status: 200, data: body.to_bytes() }
@@ -36,4 +38,12 @@ fn main() {
     }
     let err(_) = provider.decode(response("\{\}"), "MineSkin") else panic("accepted missing textures")
     let err(_) = provider.decode(IoResult { ok: true, status: 429 }, "Mojang") else panic("accepted a rate limit")
+    assert(messages.template(Settings(), "prefix").contains("<blue>Skins</blue>"))
+    assert(messages.template(Settings(), "applied").contains("<blue>%skin%</blue>"))
+    let ok(plain) = Settings.config_from_text("messages = [\"prefix=[calSkins] \", \"applied=Skin set to %skin% for %player%.\", \"menu_catalog=My Catalog\"]\n") else panic("could not read legacy messages")
+    var cfg = plain
+    cfg = upgrade_messages(mut cfg)
+    assert(messages.template(cfg, "prefix").contains("<blue>Skins</blue>"))
+    assert(messages.template(cfg, "applied").contains("<blue>%skin%</blue>"))
+    assert(messages.template(cfg, "menu_catalog") == "My Catalog")
 }

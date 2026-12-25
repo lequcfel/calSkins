@@ -9,7 +9,7 @@ The plugin is written in [Calx](https://calxlang.com) and ships native Windows a
 [![Release](https://img.shields.io/github/v/release/lequcfel/calSkins?label=release)](https://github.com/lequcfel/calSkins/releases/latest) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Calcite API](https://img.shields.io/badge/Calcite%20API-1.15-3fb950) ![Minecraft](https://img.shields.io/badge/Minecraft-26.4.1-8957e5)
 
 > [!IMPORTANT]
-> calSkins 0.4.0 targets Calcite plugin API 1.15, Minecraft 26.4.1 and protocol 779. The release ZIP includes native modules for 64-bit Windows and Linux servers.
+> calSkins 0.4.1 targets Calcite plugin API 1.15, Minecraft 26.4.1 and protocol 779. The release ZIP includes native modules for 64-bit Windows and Linux servers. A single `calskins.calcite` works on a fresh server, including colored default messages.
 
 ## Features
 
@@ -24,7 +24,7 @@ The plugin is written in [Calx](https://calxlang.com) and ships native Windows a
 | **Skin refresh** | `/skin refresh [player]` closes open screens and replays the session with the new texture. Self refresh is built in. |
 | **Administration** | `/cs allow`, `/cs revoke`, `/cs setskin`, `/cs customname`, `/cs applyskin`, `/cs drop`, `/cs purgeolddata`, `/cs status`, `/cs reload`, `/cs docs` and more. |
 | **Permissions** | Every command defaults to OP level 2. Change defaults in the config, use a permission provider, or grant saved access with `/cs allow`. |
-| **Messages** | Every reply and menu label is configurable in one `messages` list with Calcite colors and formatting. |
+| **Messages** | Every reply and menu label is configurable in one `messages` list with Calcite colors and formatting. Built-in defaults are already styled, so only `calskins.calcite` is needed on a fresh server. |
 | **Storage** | Selections, history, favourites, nicknames and grants are saved natively per player. A fresh world starts with no player history or favourites. |
 
 Prefix and personal access work separately: `/cs allow Alex` gives Alex the player commands, while `/cs allow Alex *` grants full calSkins administration. `/cs revoke Alex` removes the saved grant. Operator status and external permissions still apply independently.

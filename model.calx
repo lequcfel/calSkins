@@ -16,101 +16,101 @@ pub struct Settings {
     /// variables. Placeholder values are escaped as plain text. If a key is absent,
     /// its built-in default is used.
     pub messages: List<String> = [
-        "prefix=[calSkins] ",
-        "applied=Skin set to %skin% for %player%.",
-        "cleared=Skin cleared for %player%.",
+        "prefix=<gray>[<bold><white>cal</white><blue>Skins</blue></bold>] </gray><reset>",
+        "applied=Skin set to <blue>%skin%</blue> for <blue>%player%</blue>.",
+        "cleared=Skin cleared for <blue>%player%</blue>.",
         "denied=<red>You do not have permission.</red>",
         "help=/skin set <name> | refresh | url <image> [slim|classic] | clear | info | update | undo | history | favourite | favourites | random | edit | search | upload | menu",
         "menu_title=Skins",
         "cache_full=Cache full. Ask an admin to purge old entries.",
-        "cooldown=Please wait %seconds%s.",
+        "cooldown=Please wait <blue>%seconds%</blue>s.",
         "invalid_skin=Invalid skin. Use a name, UUID or image URL.",
         "invalid_url=Invalid or disallowed image URL.",
         "skin_unavailable=Skin unavailable.",
         "network_disabled=Network lookups disabled.",
         "invalid_account=Invalid account name.",
         "http_start_failed=Could not start HTTP request. Check net_http and server limits.",
-        "lookup_pending=Looking up %skin%...",
-        "lookup_failed=%error%",
+        "lookup_pending=Looking up <blue>%skin%</blue>...",
+        "lookup_failed=<blue>%error%</blue>",
         "session_unavailable=Session server unavailable.",
         "reload_reading=Reading files/config.toml...",
         "reload_use_file=Use plugins/calskins/files/config.toml for live reload (max 32 KB), or restart to read the main config.toml.",
         "reload_loaded=Loaded files/config.toml for this session.",
         "reload_invalid=Invalid config. Previous settings kept.",
         "refresh_no_dimension=Refresh needs another loaded dimension.",
-        "refresh_teleport_failed=Could not refresh skin view (%error%).",
+        "refresh_teleport_failed=Could not refresh skin view <gray>(</gray><blue>%error%</blue><gray>)</gray>.",
         "refresh_cancelled=Skin refresh was cancelled.",
         "refresh_progress=Refreshing skin view...",
-        "refresh_other=Refreshing skin view for %player%...",
+        "refresh_other=Refreshing skin view for <blue>%player%</blue>...",
         "refresh_done=Skin view refreshed.",
         "refresh_return_failed=Could not return to your previous location. Ask an operator to teleport you back.",
         "refresh_close_menu=Close open menus before refreshing.",
         "refresh_dismount=Dismount before refreshing.",
         "refresh_dead=Cannot refresh while dead.",
         "refresh_spectator=Skin refresh is not available in spectator mode.",
-        "refresh_notice=%message%",
-        "skull_received=Received %skin%'s head.",
+        "refresh_notice=<blue>%message%</blue>",
+        "skull_received=Received <blue>%skin%'s</blue> head.",
         "skull_inventory_full=Inventory full. Free a slot first.",
-        "skull_queued=Queued head for %player%.",
+        "skull_queued=Queued head for <blue>%player%</blue>.",
         "history_changed=History changed. Try again.",
         "toggle_no_skin=Select a skin first.",
         "toggle_unknown_skin=Unknown skin.",
         "toggle_full=Favourite list full.",
-        "favourite_added=Added %skin% to favourites.",
-        "favourite_removed=Removed %skin% from favourites.",
+        "favourite_added=Added <blue>%skin%</blue> to favourites.",
+        "favourite_removed=Removed <blue>%skin%</blue> from favourites.",
         "help_actions=/skin %actions%",
-        "search_results=%results% https://namemc.com/minecraft-skins/tag/%query%",
+        "search_results=<blue>%results%</blue> https://namemc.com/minecraft-skins/tag/%query%",
         "upload_link=https://skinsrestorer.net/upload — use /skin url <image URL> to import.",
         "player_only=Use this command in game.",
         "player_only_admin=Run this command in game.",
         "edit_links=https://minecraft.novaskin.me/?skin=%texture%\nhttps://skinsrestorer.net/skinedit",
         "skulls_disabled=Skulls are disabled.",
         "menu_disabled=Menu disabled.",
-        "usage_action=Usage: /skin %action% <name or URL> [slim|classic] [player]",
-        "expected_url=Expected an http:// or https:// skin URL.",
+        "usage_action=Usage: <blue>/skin %action%</blue> [<blue>name or URL</blue>] [<blue>slim</blue>|<blue>classic</blue>] [<blue>player</blue>]",
+        "expected_url=Expected an <blue>http://</blue> or <blue>https://</blue> skin URL.",
         "invalid_arguments=Invalid arguments.",
         "describe_default=default",
         "describe_skin=%skin% (signed: %signed%) %url%",
         "key_label_player=player:%name%",
         "target_online=Specify an online player.",
-        "info_player=%player%: %selected%; visible: %visible%",
+        "info_player=<blue>%player%</blue>: <blue>%selected%</blue>; visible: <blue>%visible%</blue>",
         "no_history=No history yet.",
         "no_favourites=No favourites yet.",
-        "history_list=history: %items%",
-        "favourites_list=favourites: %items%",
+        "history_list=history: <blue>%items%</blue>",
+        "favourites_list=favourites: <blue>%items%</blue>",
         "no_available_skins=No available skins.",
         "no_previous_skin=No previous skin.",
         "status_offline=offline",
-        "access_usage=/cs %action% <player>",
-        "access_allowed=Allowed %player% to use personal calSkins commands.",
+        "access_usage=/cs <blue>%action%</blue> [<blue>player</blue>]",
+        "access_allowed=Allowed <blue>%player%</blue> to use personal calSkins commands.",
         "access_already_allowed=<blue>%player%</blue> already has permission to use personal calSkins commands.",
         "access_already_full=<blue>%player%</blue> already has full calSkins admin access.",
         "access_not_granted=<blue>%player%</blue> has no saved calSkins access to revoke.",
-        "access_full=Granted full calSkins administration to %player%.",
-        "access_revoked=Revoked saved calSkins access for %player%.",
+        "access_full=Granted full calSkins administration to <blue>%player%</blue>.",
+        "access_revoked=Revoked saved calSkins access for <blue>%player%</blue>.",
         "unknown_player=Unknown player.",
-        "setskin_usage=/cs setskin <player> <skin>",
-        "docs=/skin: calskins.command + calskins.command.<action> (%actions%)\n/skins: calskins.command + calskins.command.gui\n/skull: calskins.command.skull\n/cs refresh [player]: same as /skin refresh [player]\n/cs skin [name]: same as /skin [name]\n/cs and /calskins: calskins.admincommand + calskins.admincommand.<action> (%admin_actions%)\nTargets: add calskins.command.<action>.other or calskins.command.other. Bypass: calskins.bypasscooldown, calskins.bypassdisabled. Optional: calskins.skin.<name>.",
-        "admin_status=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%",
-        "admin_dump=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%\nCalcite API 1.15; online: %online%; restore: %restore%; GUI: %gui%; cooldown: %cooldown%s; expiry: %expiry%m",
-        "purge_usage=/cs purgeolddata <days>",
+        "setskin_usage=/cs <blue>setskin</blue> [<blue>player</blue>] [<blue>skin</blue>]",
+        "docs=<gold><bold>calSkins permissions</bold></gold>\n<gray>All permission nodes below use the</gray> <blue>calskins.</blue> <gray>prefix.</gray>\n<gold>/skin</gold> <gray>— requires</gray> <blue>calskins.command</blue> <gray>+</gray> <blue>calskins.command.<action></blue>\n<gray>Actions:</gray> <blue>%actions%</blue>\n<gold>/skins</gold> <gray>— requires</gray> <blue>calskins.command</blue> <gray>+</gray> <blue>calskins.command.gui</blue>\n<gold>/skull</gold> <gray>— requires</gray> <blue>calskins.command.skull</blue>\n<gold>/cs refresh [player]</gold> <gray>— same as</gray> <blue>/skin refresh [player]</blue>\n<gold>/cs skin [name]</gold> <gray>— same as</gray> <blue>/skin [name]</blue>\n<gold>/cs and /calskins</gold> <gray>— requires</gray> <blue>calskins.admincommand</blue> <gray>+</gray> <blue>calskins.admincommand.<action></blue>\n<gray>Actions:</gray> <blue>%admin_actions%</blue>\n<gold>Other players</gold> <gray>— add</gray> <blue>calskins.command.<action>.other</blue> <gray>or</gray> <blue>calskins.command.other</blue>\n<gold>Bypasses</gold> <gray>—</gray> <blue>calskins.bypasscooldown</blue>, <blue>calskins.bypassdisabled</blue>\n<gold>Per-skin access</gold> <gray>— optional</gray> <blue>calskins.skin.<name></blue> <gray>when enabled</gray>",
+        "admin_status=<blue>%presets%</blue> presets, <blue>%custom%</blue> custom, <blue>%cached%</blue> cached | network: <blue>%network%</blue> | MineSkin key configured: <blue>%mineskin_key%</blue>",
+        "admin_dump=<gray>Presets:</gray> <blue>%presets%</blue>\n<gray>Custom:</gray> <blue>%custom%</blue>\n<gray>Cached:</gray> <blue>%cached%</blue>\n<gray>Network:</gray> <blue>%network%</blue>\n<gray>MineSkin key configured:</gray> <blue>%mineskin_key%</blue>\n<gray>Calcite API:</gray> <blue>1.15</blue>\n<gray>Online:</gray> <blue>%online%</blue>\n<gray>Restore on join:</gray> <blue>%restore%</blue>\n<gray>GUI:</gray> <blue>%gui%</blue>\n<gray>Cooldown:</gray> <blue>%cooldown%s</blue>\n<gray>Expiry:</gray> <blue>%expiry%m</blue>",
+        "purge_usage=/cs <blue>purgeolddata</blue> [<blue>days</blue>]",
         "purge_negative=Days must be non-negative.",
-        "purge_done=Purged %count% cached profiles (up to 128 per run).",
-        "admin_info_usage=/cs %action% player|skin <name>",
-        "player_data_removed=Removed player data for %name%.",
+        "purge_done=Purged <blue>%count%</blue> cached profiles (<blue>up to 128 per run</blue>).",
+        "admin_info_usage=/cs <blue>%action%</blue> [<blue>player</blue>|<blue>skin</blue>] [<blue>name</blue>]",
+        "player_data_removed=Removed player data for <blue>%name%</blue>.",
         "wardrobe_unreadable=Could not read the saved wardrobe.",
-        "admin_player_info=%name%: %key%; history: %history%; favourites: %favourites%; visible: %visible%",
-        "skin_removed=Removed %skin%.",
+        "admin_player_info=<blue>%name%</blue>: <blue>%key%</blue> | history: <blue>%history%</blue> | favourites: <blue>%favourites%</blue> | visible: <blue>%visible%</blue>",
+        "skin_removed=Removed <blue>%skin%</blue>.",
         "skin_not_removable=Skin not found or built in.",
         "skin_not_cached=Skin not cached.",
-        "admin_skin_info=%key%: %info%",
-        "applyskin_usage=/cs applyskin <online player>",
-        "setcustomname_usage=/cs setcustomname <player> <nickname|reset>",
-        "customname_usage=/cs customname <nickname|reset>",
+        "admin_skin_info=<blue>%key%</blue>: <blue>%info%</blue>",
+        "applyskin_usage=/cs <blue>applyskin</blue> [<blue>online player</blue>]",
+        "setcustomname_usage=/cs <blue>setcustomname</blue> [<blue>player</blue>] [<blue>nickname</blue>|<blue>reset</blue>]",
+        "customname_usage=/cs <blue>customname</blue> [<blue>nickname</blue>|<blue>reset</blue>]",
         "nickname_taken=That name is already in use.",
         "nickname_reset=Nickname reset.",
-        "nickname_set=Nickname set to %nickname%.",
-        "admin_unknown=Unknown command: %command%. Use /cs help to see available commands.",
+        "nickname_set=Nickname set to <blue>%nickname%</blue>.",
+        "admin_unknown=Unknown command: <blue>%command%</blue>. Use <blue>/cs help</blue> to see available commands.",
         "admin_help=/cs %actions%",
         "menu_catalog=Catalog",
         "menu_history=History",
@@ -178,6 +178,73 @@ fn default_message(key: String) -> String {
     return String()
 }
 
+fn legacy_message_defaults() -> List<String> {
+    return [
+        "prefix=[calSkins] ",
+        "applied=Skin set to %skin% for %player%.",
+        "cleared=Skin cleared for %player%.",
+        "cooldown=Please wait %seconds%s.",
+        "lookup_pending=Looking up %skin%...",
+        "lookup_failed=%error%",
+        "refresh_teleport_failed=Could not refresh skin view (%error%).",
+        "refresh_other=Refreshing skin view for %player%...",
+        "refresh_notice=%message%",
+        "skull_received=Received %skin%'s head.",
+        "skull_queued=Queued head for %player%.",
+        "favourite_added=Added %skin% to favourites.",
+        "favourite_removed=Removed %skin% from favourites.",
+        "search_results=%results% https://namemc.com/minecraft-skins/tag/%query%",
+        "usage_action=Usage: /skin %action% <name or URL> [slim|classic] [player]",
+        "expected_url=Expected an http:// or https:// skin URL.",
+        "info_player=%player%: %selected%; visible: %visible%",
+        "history_list=history: %items%",
+        "favourites_list=favourites: %items%",
+        "access_usage=/cs %action% <player>",
+        "access_allowed=Allowed %player% to use personal calSkins commands.",
+        "access_full=Granted full calSkins administration to %player%.",
+        "access_revoked=Revoked saved calSkins access for %player%.",
+        "setskin_usage=/cs setskin <player> <skin>",
+        "docs=/skin: calskins.command + calskins.command.<action> (%actions%)\n/skins: calskins.command + calskins.command.gui\n/skull: calskins.command.skull\n/cs refresh [player]: same as /skin refresh [player]\n/cs skin [name]: same as /skin [name]\n/cs and /calskins: calskins.admincommand + calskins.admincommand.<action> (%admin_actions%)\nTargets: add calskins.command.<action>.other or calskins.command.other. Bypass: calskins.bypasscooldown, calskins.bypassdisabled. Optional: calskins.skin.<name>.",
+        "admin_status=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%",
+        "admin_dump=calSkins 0.4.0 | %presets% presets, %custom% custom, %cached% cached | network: %network% | MineSkin key configured: %mineskin_key%\nCalcite API 1.15; online: %online%; restore: %restore%; GUI: %gui%; cooldown: %cooldown%s; expiry: %expiry%m",
+        "purge_usage=/cs purgeolddata <days>",
+        "purge_done=Purged %count% cached profiles (up to 128 per run).",
+        "admin_info_usage=/cs %action% player|skin <name>",
+        "player_data_removed=Removed player data for %name%.",
+        "admin_player_info=%name%: %key%; history: %history%; favourites: %favourites%; visible: %visible%",
+        "skin_removed=Removed %skin%.",
+        "admin_skin_info=%key%: %info%",
+        "applyskin_usage=/cs applyskin <online player>",
+        "setcustomname_usage=/cs setcustomname <player> <nickname|reset>",
+        "customname_usage=/cs customname <nickname|reset>",
+        "nickname_set=Nickname set to %nickname%.",
+        "admin_unknown=Unknown command: %command%. Use /cs help to see available commands.",
+    ]
+}
+
+/// Upgrade untouched entries from older built-in defaults. Templates a server
+/// owner changed themselves are left alone.
+pub fn upgrade_messages(cfg: mut Settings) -> Settings {
+    var i: usize = 0
+    while i < cfg.messages.len() {
+        if let pair = entry_parts(cfg.messages[i].copy()) {
+            let replacement = default_message(pair.0.copy())
+            if pair.1 != replacement {
+                for legacy in legacy_message_defaults() {
+                    if let old = entry_parts(legacy) {
+                        if old.0 == pair.0 and old.1 == pair.1 {
+                            cfg.messages[i] = "{pair.0}={replacement}"
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    return cfg.copy()
+}
+
 fn legacy_keys() -> List<String> {
     return ["prefix", "applied", "cleared", "denied", "help", "menu_title"]
 }
@@ -217,10 +284,12 @@ pub fn settings<C: TickCtx>(ctx: C) -> Settings ! AbiError {
     if not extra.text.is_empty() {
         if let ok(loaded) = Settings.config_from_text(extra.text.copy()) {
             var cfg = loaded
+            cfg = upgrade_messages(mut cfg)
             return apply_legacy(mut cfg, extra.text.copy())
         }
     }
     var cfg = try Settings.get(ctx)
+    cfg = upgrade_messages(mut cfg)
     let text = try GlobalCtx { token: ctx.tick_token() }.config_read()
     return apply_legacy(mut cfg, text)
 }

@@ -1,7 +1,7 @@
 [package]
 name = "calskins"
-version = "0.4.0"
+version = "0.4.1"
 allow_unsafe_modules = ["calcite.abi"]
 
 [dependencies]
-calcite = { path = "../sdk" }
+calcite = { path = "vendor/calcite-sdk" }
